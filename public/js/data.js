@@ -343,6 +343,51 @@ export async function logInvoiceShare(invoiceNo, toNumber) {
   } catch (e) { console.warn(e); }
 }
 
+// ===== SR হিসাব: কোন SR কত টাকার মাল নিয়েছে, কত আদায়/জমা দিয়েছে, কত বাকি =====
+// (সব পড়া — Super Admin সব দেখতে পারে, SR শুধু নিজেরটা)
+export async function srAccount(srId) {
+  const [invSnap, paySnap, depSnap, custSnap] = await Promise.all([
+    getDocs(query(collection(db, "invoices"), where("srId", "==", srId), orderBy("createdAt", "desc"), limit(1000))),
+    getDocs(query(collection(db, "payments"), where("srId", "==", srId), where("status", "==", "verified"), limit(1000))),
+    getDocs(query(collection(db, "deposits"), where("srId", "==", srId), orderBy("at", "desc"), limit(1000))),
+    getDocs(query(collection(db, "customers"), where("assignedSrId", "==", srId))),
+  ]);
+  const invoices = invSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const payments = paySnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const deposits = depSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const customers = custSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.balance || 0) - (a.balance || 0));
+  const goods = round2(invoices.reduce((s, i) => s + (i.total || 0), 0));       // মাল নিয়েছে (মোট বিক্রি)
+  const collected = round2(payments.reduce((s, p) => s + (p.amount || 0), 0));   // বাজার থেকে আদায়
+  const deposited = round2(deposits.reduce((s, d) => s + (d.amount || 0), 0));   // কোম্পানিতে জমা
+  const marketDue = round2(customers.reduce((s, c) => s + (c.balance || 0), 0)); // বাজারে বকেয়া
+  // পণ্যভিত্তিক হিসাব (কোন মাল কত নিয়েছে)
+  const byProduct = {};
+  invoices.forEach((inv) => (inv.items || []).forEach((it) => {
+    const k = it.productId || `${it.name}|${it.size || ""}`;
+    byProduct[k] ??= { name: it.name, size: it.size || "", unit: it.unit || "", qty: 0, value: 0 };
+    byProduct[k].qty = round2(byProduct[k].qty + Number(it.qty || 0));
+    byProduct[k].value = round2(byProduct[k].value + Number(it.qty || 0) * Number(it.price || 0));
+  }));
+  const products = Object.values(byProduct).sort((a, b) => b.value - a.value);
+  return { invoices, payments, deposits, customers, goods, collected, deposited, marketDue, products };
+}
+
+// ===== SR-এর বেতন / পারিশ্রমিক পরিশোধ (salaries কালেকশন — rules-এ যোগ করতে হবে) =====
+export async function recordSalary({ srId, srName, amount, forMonth, method, note }) {
+  amount = round2(amount);
+  if (amount <= 0) throw new Error(L("টাকার পরিমাণ দিন", "Enter an amount"));
+  await addDoc(collection(db, "salaries"), {
+    srId, srName: srName || "", amount, forMonth: forMonth || "", method: method || "cash",
+    note: note || "", by: me(), byName: myName(), at: serverTimestamp(),
+  });
+  notify(srId, L("বেতন/পারিশ্রমিক পরিশোধ হয়েছে", "Salary paid"), `৳${amount}${forMonth ? " · " + forMonth : ""}`, "#/profile");
+  audit("salary.pay", srId, { amount, forMonth });
+}
+export async function getSalaries(srId) {
+  const s = await getDocs(query(collection(db, "salaries"), where("srId", "==", srId), orderBy("at", "desc"), limit(100)));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
 export function appBaseUrl() {
   const u = (store.settings.appUrl || "").trim().replace(/\/+$/, "");
   return u || location.origin;

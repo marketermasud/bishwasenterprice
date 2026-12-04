@@ -1,7 +1,8 @@
 import { auth, db, doc, updateDoc, signOut, sendPasswordResetEmail, collection, query, where, orderBy, limit, getDocs } from "../firebase.js";
 import { store, isAdmin, subscribe } from "../store.js";
 import { L, esc, $, $$, toast, errMsg, compressImage, money, fmtDate, num, setLang, getLang, openModal, normalizeBDMobile } from "../utils.js";
-import { pageHead, kv, avatar, withBusy } from "../ui.js";
+import { pageHead, kv, avatar, withBusy, stat } from "../ui.js";
+import { srAccount } from "../data.js";
 import { canInstall, promptInstall, startDuty, stopDuty, onDuty } from "../app.js";
 
 // Super Admin নিজের সব তথ্য বদলাতে পারেন; SR শুধু মোবাইল, ঠিকানা ও ছবি (বাকিটা অফিস ঠিক করে)
@@ -60,6 +61,7 @@ export default function render({ el, setTitle, go }) {
             ["UID", `<code class="tiny" style="word-break:break-all">${esc(store.user.uid)}</code>`],
           ])}
           ${!admin ? `<p class="hint mt">${L("নাম, এলাকা, বেতন ও কমিশন বদলাতে অফিসে যোগাযোগ করুন।", "Contact the office to change name, area or pay.")}</p>` : ""}</div>
+          ${!admin ? `<div class="card"><div class="card-head"><h3>${L("কোম্পানির সাথে আমার হিসাব", "My account with company")}</h3></div><div id="acct">…</div></div>` : ""}
           ${!admin ? `<div class="card"><div class="card-head"><h3>${L("আমার ক্যাশ জমার ইতিহাস", "My deposits")}</h3></div><div id="deps" class="small muted">…</div></div>` : ""}
         </div>
       </div>`;
@@ -91,6 +93,20 @@ export default function render({ el, setTitle, go }) {
     $("#pw", el).onclick = async () => { try { await sendPasswordResetEmail(auth, store.profile.email); toast(L("ইমেইলে লিংক পাঠানো হয়েছে", "Reset link sent")); } catch (er) { toast(errMsg(er), "err"); } };
     $("#out", el).onclick = async () => { if (onDuty()) await stopDuty(); await signOut(auth); go("/login"); };
     if (!admin) {
+      srAccount(store.user.uid).then((a) => {
+        const box = $("#acct", el); if (!box) return;
+        const owed = p.cashInHand || 0;
+        box.innerHTML = `<div class="grid g2 keep2 mb">
+            ${stat(L("কোম্পানি থেকে নেওয়া মাল", "Goods taken"), money(a.goods), "", "📦", "blue")}
+            ${stat(L("বাজার থেকে আদায়", "Collected"), money(a.collected), "", "💳", "green")}
+            ${stat(L("কোম্পানিতে জমা দিয়েছি", "Deposited"), money(a.deposited), "", "🏦", "green")}
+            ${stat(L("হাতে নগদ (জমা দিতে বাকি)", "In hand (to deposit)"), money(owed), "", "💰", "amber")}
+          </div>
+          <div class="notice ${owed > 0 ? "notice-amber" : "notice-blue"} small">${owed > 0
+            ? L(`আপনার হাতে ৳${num(money(owed, false))} আছে — কোম্পানিতে জমা দিন।`, `You hold ৳${num(money(owed, false))} — please deposit to the company.`)
+            : L("আপনার হাতে জমা দেওয়ার মতো নগদ নেই।", "No cash pending deposit.")}
+            ${a.marketDue > 0 ? " " + L(`বাজারে বকেয়া ৳${num(money(a.marketDue, false))}।`, `Market outstanding ৳${num(money(a.marketDue, false))}.`) : ""}</div>`;
+      }).catch((e) => { const box = $("#acct", el); if (box) box.innerHTML = `<div class="small muted">${esc(errMsg(e))}</div>`; });
       try {
         const s = await getDocs(query(collection(db, "deposits"), where("srId", "==", store.user.uid), orderBy("at", "desc"), limit(20)));
         $("#deps", el).innerHTML = s.empty ? L("এখনও কোনো জমা নেই", "No deposits yet") : `<div class="list">${s.docs.map((x) => `<div class="li"><div class="li-main"><div class="li-t">${money(x.data().amount)}</div><div class="li-s">${fmtDate(x.data().at, true)} · ${esc(x.data().method)}</div></div></div>`).join("")}</div>`;

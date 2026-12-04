@@ -1,13 +1,13 @@
 import { db, doc, onSnapshot, updateDoc, serverTimestamp, collection, query, where, getAggregateFromServer, sum, getCountFromServer, Timestamp } from "../firebase.js";
 import { store } from "../store.js";
-import { L, esc, $, $$, fmtDate, statusBadge, money, num, toast, errMsg, openModal, confirmBox, startOfMonth, normalizeBDMobile } from "../utils.js";
-import { pageHead, kv, avatar, stat, withBusy, opt } from "../ui.js";
-import { getAreas, audit, notify } from "../data.js";
+import { L, esc, $, $$, fmtDate, statusBadge, money, num, qtyFmt, toast, errMsg, openModal, confirmBox, startOfMonth, isoDay, normalizeBDMobile } from "../utils.js";
+import { pageHead, kv, avatar, stat, withBusy, opt, empty, skeleton } from "../ui.js";
+import { getAreas, audit, notify, srAccount, recordSalary, getSalaries } from "../data.js";
 
-export default function render({ el, params, setTitle }) {
+export default function render({ el, params, setTitle, go }) {
   setTitle(L("SR প্রোফাইল", "SR profile"));
   const id = params.id;
-  let u = null;
+  let u = null, tab = "overview";
   const unsub = onSnapshot(doc(db, "users", id), (s) => { u = s.exists() ? { id: s.id, ...s.data() } : null; paint(); });
 
   async function loadStats() {
@@ -45,6 +45,10 @@ export default function render({ el, params, setTitle }) {
     else if (st === "rejected") actions.push(`<button class="btn btn-ghost" id="a-reopen">${L("আবার বিবেচনা", "Reconsider")}</button>`);
     actions.push(`<button class="btn btn-ghost" id="a-edit">✎ ${L("তথ্য সংশোধন", "Edit info")}</button>`);
 
+    const tabs = st === "active"
+      ? [["overview", L("সারসংক্ষেপ", "Overview")], ["goods", L("মাল ও হিসাব", "Goods & account")], ["customers", L("কাস্টমার", "Customers")]]
+      : [["overview", L("সারসংক্ষেপ", "Overview")]];
+
     el.innerHTML = pageHead(esc(u.name), `<a href="#/srs">← ${L("সব SR", "All SRs")}</a>`, "") + `
       <div class="grid" style="grid-template-columns:minmax(0,320px) minmax(0,1fr)" id="sr-grid">
         <div class="card center">
@@ -58,30 +62,132 @@ export default function render({ el, params, setTitle }) {
           <div class="divider"></div>
           <div class="grid" style="gap:8px">${actions.join("")}</div>
         </div>
-        <div class="grid">
-          ${st === "active" ? `<div id="sr-stats"></div>` : ""}
-          <div class="card"><div class="card-head"><h3>${L("ব্যক্তিগত তথ্য", "Personal")}</h3></div>${kv([
-            [L("মোবাইল", "Mobile"), esc(u.phone)], [L("ইমেইল", "Email"), esc(u.email)], [L("পিতার নাম", "Father"), esc(u.fatherName)],
-            [L("জন্ম তারিখ", "DOB"), esc(u.dob)], ["NID", esc(u.nid)], [L("বর্তমান ঠিকানা", "Present address"), esc(u.presentAddress)],
-            [L("স্থায়ী ঠিকানা", "Permanent address"), esc(u.permanentAddress)], [L("অভিজ্ঞতা", "Experience"), esc(u.experience)],
-            [L("জরুরি যোগাযোগ", "Emergency"), esc([u.emergencyName, u.emergencyPhone].filter(Boolean).join(" · "))],
-            [L("আবেদনের তারিখ", "Applied"), fmtDate(u.createdAt, true)],
-          ])}</div>
-          <div class="card"><div class="card-head"><h3>${L("কাজ ও পারিশ্রমিক", "Work & pay")}</h3></div>${kv([
-            [L("পছন্দের এলাকা", "Preferred areas"), esc((u.prefAreas || []).join(", "))],
-            [L("নির্ধারিত এলাকা", "Assigned areas"), esc((u.areaNames || []).join(", ")) || "—"],
-            [L("বেতনের ধরন", "Salary type"), { fixed: L("নির্দিষ্ট বেতন", "Fixed"), commission: L("শুধু কমিশন", "Commission only"), both: L("বেতন + কমিশন", "Salary + commission") }[u.salaryType] || "—"],
-            [L("মাসিক বেতন", "Monthly salary"), u.salary ? money(u.salary) : "—"],
-            [L("কমিশন", "Commission"), u.commissionRate ? `${num(u.commissionRate)}% ${u.commissionBasis === "sales" ? L("বিক্রির উপর", "of sales") : L("যাচাইকৃত কালেকশনের উপর", "of verified collections")}` : "—"],
-            [L("মাসিক টার্গেট", "Monthly target"), u.target ? money(u.target) : "—"],
-            [L("অনুমোদন", "Approved"), u.approvedAt ? `${fmtDate(u.approvedAt)} · ${esc(u.approvedByName || "")}` : "—"],
-            [L("শেষ লোকেশন", "Last location"), u.lastLocation ? `<a target="_blank" rel="noopener" href="https://maps.google.com/?q=${u.lastLocation.lat},${u.lastLocation.lng}">${L("ম্যাপে দেখুন", "View on map")}</a> · ${fmtDate(u.lastLocation.at, true)}` : "—"],
-          ])}</div>
+        <div class="grid" style="align-content:start">
+          ${tabs.length > 1 ? `<div class="tabs" id="sr-tabs">${tabs.map(([k, t]) => `<button class="tab ${tab === k ? "on" : ""}" data-tb="${k}">${t}</button>`).join("")}</div>` : ""}
+          <div id="sr-tab"></div>
         </div>
       </div>`;
     if (window.innerWidth < 860) $("#sr-grid", el).style.gridTemplateColumns = "1fr";
+    $$("[data-tb]", el).forEach((b) => (b.onclick = () => { tab = b.dataset.tb; paint(); }));
     bind();
-    if (st === "active") loadStats();
+    paintTab();
+  }
+
+  function paintTab() {
+    const box = $("#sr-tab", el); if (!box) return;
+    if (tab === "overview" || u.status !== "active") {
+      box.innerHTML = `
+        ${u.status === "active" ? `<div id="sr-stats" class="mb"></div>` : ""}
+        <div class="card mb"><div class="card-head"><h3>${L("ব্যক্তিগত তথ্য", "Personal")}</h3></div>${kv([
+          [L("মোবাইল", "Mobile"), esc(u.phone)], [L("ইমেইল", "Email"), esc(u.email)], [L("পিতার নাম", "Father"), esc(u.fatherName)],
+          [L("জন্ম তারিখ", "DOB"), esc(u.dob)], ["NID", esc(u.nid)], [L("বর্তমান ঠিকানা", "Present address"), esc(u.presentAddress)],
+          [L("স্থায়ী ঠিকানা", "Permanent address"), esc(u.permanentAddress)], [L("অভিজ্ঞতা", "Experience"), esc(u.experience)],
+          [L("জরুরি যোগাযোগ", "Emergency"), esc([u.emergencyName, u.emergencyPhone].filter(Boolean).join(" · "))],
+          [L("আবেদনের তারিখ", "Applied"), fmtDate(u.createdAt, true)],
+        ])}</div>
+        <div class="card"><div class="card-head"><h3>${L("কাজ ও পারিশ্রমিক", "Work & pay")}</h3></div>${kv([
+          [L("পছন্দের এলাকা", "Preferred areas"), esc((u.prefAreas || []).join(", "))],
+          [L("নির্ধারিত এলাকা", "Assigned areas"), esc((u.areaNames || []).join(", ")) || "—"],
+          [L("বেতনের ধরন", "Salary type"), { fixed: L("নির্দিষ্ট বেতন", "Fixed"), commission: L("শুধু কমিশন", "Commission only"), both: L("বেতন + কমিশন", "Salary + commission") }[u.salaryType] || "—"],
+          [L("মাসিক বেতন", "Monthly salary"), u.salary ? money(u.salary) : "—"],
+          [L("কমিশন", "Commission"), u.commissionRate ? `${num(u.commissionRate)}% ${u.commissionBasis === "sales" ? L("বিক্রির উপর", "of sales") : L("যাচাইকৃত কালেকশনের উপর", "of verified collections")}` : "—"],
+          [L("মাসিক টার্গেট", "Monthly target"), u.target ? money(u.target) : "—"],
+          [L("অনুমোদন", "Approved"), u.approvedAt ? `${fmtDate(u.approvedAt)} · ${esc(u.approvedByName || "")}` : "—"],
+          [L("শেষ লোকেশন", "Last location"), u.lastLocation ? `<a target="_blank" rel="noopener" href="https://maps.google.com/?q=${u.lastLocation.lat},${u.lastLocation.lng}">${L("ম্যাপে দেখুন", "View on map")}</a> · ${fmtDate(u.lastLocation.at, true)}` : "—"],
+        ])}</div>`;
+      if (u.status === "active") loadStats();
+    } else if (tab === "goods") {
+      box.innerHTML = skeleton(4);
+      loadGoods(box);
+    } else if (tab === "customers") {
+      box.innerHTML = skeleton(4);
+      loadCustomers(box);
+    }
+  }
+
+  async function loadGoods(box) {
+    let a;
+    try { a = await srAccount(id); }
+    catch (e) { box.innerHTML = `<div class="notice notice-red">${esc(errMsg(e))}</div>`; return; }
+    const owedToCompany = u.cashInHand || 0; // আদায় করা কিন্তু কোম্পানিতে জমা দেয়নি
+    box.innerHTML = `
+      <div class="card mb"><div class="card-head"><h3>${L("কোম্পানির সাথে হিসাব", "Account with company")}</h3></div>
+        <div class="grid g3 keep2 mb">
+          ${stat(L("আমার থেকে মাল নিয়েছে", "Goods taken (sales)"), money(a.goods), L("মোট ইনভয়েস", "total invoiced"), "📦", "blue")}
+          ${stat(L("বাজার থেকে আদায়", "Collected from market"), money(a.collected), L("যাচাইকৃত কালেকশন", "verified"), "💳", "green")}
+          ${stat(L("কোম্পানিতে জমা দিয়েছে", "Deposited to company"), money(a.deposited), "", "🏦", "green")}
+          ${stat(L("হাতে নগদ (জমা দিতে বাকি)", "Cash in hand (to deposit)"), money(owedToCompany), L("কোম্পানিকে এখনই দিতে হবে", "owed to company now"), "💰", "amber")}
+          ${stat(L("বাজারে বকেয়া (দোকানে আটকে)", "Market outstanding"), money(a.marketDue), L("দোকান থেকে আদায় বাকি", "yet to collect from shops"), "🏪", "amber")}
+        </div>
+        <div class="notice notice-blue small">ℹ ${L(
+          `মাল ৳${num(money(a.goods, false))} = বাজার থেকে আদায় ৳${num(money(a.collected, false))} + বাজারে বকেয়া ৳${num(money(a.marketDue, false))}। এই SR কোম্পানিতে জমা দিয়েছে ৳${num(money(a.deposited, false))}; তার হাতে এখন নগদ ৳${num(money(owedToCompany, false))} (কোম্পানিতে জমা দিতে বাকি)।`,
+          `Goods ৳${num(money(a.goods, false))} = collected ৳${num(money(a.collected, false))} + market due ৳${num(money(a.marketDue, false))}. This SR has deposited ৳${num(money(a.deposited, false))} to the company; ৳${num(money(owedToCompany, false))} cash is still in hand (to deposit).`)}</div>
+      </div>
+
+      <div class="card mb"><div class="card-head"><h3>${L("বেতন / পারিশ্রমিক", "Salary / pay")}</h3>
+        <button class="btn btn-primary btn-sm" id="pay-sal">＋ ${L("বেতন পরিশোধ", "Pay salary")}</button></div>
+        <div id="sal-list" class="small muted">…</div></div>
+
+      <div class="card mb"><div class="card-head"><h3>${L("কোন মাল কত নিয়েছে", "Products taken")}</h3><span class="pill">${num(a.products.length)} ${L("পণ্য", "items")}</span></div>
+        ${a.products.length ? `<div class="list">${a.products.map((p) => `<div class="li"><div class="li-main"><div class="li-t">${esc(p.name)} ${p.size ? `<span class="pill">${esc(p.size)}</span>` : ""}</div><div class="li-s">${qtyFmt(p.qty)} ${esc(p.unit || "")}</div></div><b>${money(p.value)}</b></div>`).join("")}</div>` : empty(L("এখনও কোনো মাল যায়নি", "No goods dispatched yet"), "📦")}</div>
+
+      <div class="card"><div class="card-head"><h3>${L("ইনভয়েস অনুযায়ী মাল", "Invoices & items")}</h3><span class="pill">${num(a.invoices.length)}</span></div>
+        ${a.invoices.length ? `<div class="list">${a.invoices.map((inv) => `
+          <details class="inv-row"><summary class="li" style="cursor:pointer"><div class="li-main"><div class="li-t">${esc(inv.no)} · ${esc(inv.customer?.shopName || "")}</div><div class="li-s">${fmtDate(inv.createdAt, true)} · ${num((inv.items || []).length)} ${L("আইটেম", "items")}</div></div><b>${money(inv.total)}</b></summary>
+          <div class="list" style="padding:6px 12px 10px">${(inv.items || []).map((it) => `<div class="li"><div class="li-main"><div class="li-t">${esc(it.name)} ${esc(it.size || "")}</div><div class="li-s">${qtyFmt(it.qty)} ${esc(it.unit || "")} × ${money(it.price)}</div></div><span>${money((it.qty || 0) * (it.price || 0))}</span></div>`).join("")}</div></details>`).join("")}</div>` : empty(L("কোনো ইনভয়েস নেই", "No invoices"), "📄")}</div>`;
+
+    $("#pay-sal", box).onclick = () => salaryModal();
+    loadSalaries(box);
+  }
+
+  async function loadSalaries(box) {
+    const list = $("#sal-list", box); if (!list) return;
+    try {
+      const sals = await getSalaries(id);
+      const total = sals.reduce((s, x) => s + (x.amount || 0), 0);
+      list.innerHTML = sals.length
+        ? `<div class="small muted mb">${L("মোট পরিশোধ", "Total paid")}: <b>${money(total)}</b></div><div class="list">${sals.map((x) => `<div class="li"><div class="li-main"><div class="li-t">${money(x.amount)}${x.forMonth ? ` · ${esc(x.forMonth)}` : ""}</div><div class="li-s">${fmtDate(x.at, true)} · ${esc(x.method || "")}${x.note ? " · " + esc(x.note) : ""} · ${esc(x.byName || "")}</div></div></div>`).join("")}</div>`
+        : L("এখনও কোনো বেতন পরিশোধ হয়নি।", "No salary paid yet.");
+    } catch (e) {
+      // salaries কালেকশনের rules/ইনডেক্স না থাকলে এখানে আসবে
+      list.innerHTML = `<div class="notice notice-amber small">${L("বেতনের রেকর্ড দেখাতে Firestore rules ও ইনডেক্স দরকার (নিচে নির্দেশনা)।", "Salary records need a Firestore rule and index (see notes).")} <br><span class="tiny">${esc(errMsg(e))}</span></div>`;
+    }
+  }
+
+  function salaryModal() {
+    const m = openModal({
+      title: `${L("বেতন / পারিশ্রমিক পরিশোধ", "Pay salary")} — ${esc(u.name)}`, size: "sm",
+      body: `<p class="small muted">${L("নির্ধারিত মাসিক বেতন", "Set monthly salary")}: <b>${u.salary ? money(u.salary) : L("নেই", "none")}</b></p>
+        <div class="field"><label class="req">${L("টাকা", "Amount")}</label><input class="input" id="s-amt" type="number" min="1" step="0.01" value="${u.salary || ""}"></div>
+        <div class="field"><label>${L("কোন মাসের", "For month")}</label><input class="input" id="s-mon" type="month" value="${isoDay().slice(0, 7)}"></div>
+        <div class="field"><label>${L("কীভাবে", "Method")}</label><select class="input" id="s-m">${opt("cash", L("নগদ", "Cash"))}${opt("bank", L("ব্যাংক", "Bank"))}${opt("bkash", "bKash")}${opt("nagad", "Nagad")}</select></div>
+        <div class="field"><label>${L("নোট", "Note")}</label><input class="input" id="s-n"></div>`,
+      footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="s-ok">${L("পরিশোধ নিশ্চিত", "Confirm payment")}</button>`,
+    });
+    $("#s-ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
+      const amount = Number($("#s-amt", m.el).value);
+      if (!amount || amount <= 0) return toast(L("টাকার পরিমাণ দিন", "Enter amount"), "err");
+      try {
+        await recordSalary({ srId: id, srName: u.name, amount, forMonth: $("#s-mon", m.el).value, method: $("#s-m", m.el).value, note: $("#s-n", m.el).value.trim() });
+        toast(L("বেতন পরিশোধ রেকর্ড হয়েছে", "Salary recorded")); m.close();
+        const box = $("#sr-tab", el); if (box) loadSalaries(box);
+      } catch (er) { toast(errMsg(er), "err"); }
+    });
+  }
+
+  async function loadCustomers(box) {
+    let a;
+    try { a = await srAccount(id); }
+    catch (e) { box.innerHTML = `<div class="notice notice-red">${esc(errMsg(e))}</div>`; return; }
+    const cs = a.customers;
+    box.innerHTML = `
+      <div class="card"><div class="card-head"><h3>${L("এই SR-এর কাস্টমার", "This SR's customers")}</h3>
+        <span class="pill">${num(cs.length)} ${L("দোকান", "shops")} · ${L("বকেয়া", "due")} ${money(a.marketDue)}</span></div>
+        <div class="notice notice-blue small mb">ℹ ${L("Super Admin হিসেবে আপনি দেখতে পারছেন। বিস্তারিত ও লেজার দেখতে দোকানে ট্যাপ করুন।", "You can view these as Super Admin. Tap a shop for full ledger.")}</div>
+        ${cs.length ? `<div class="list">${cs.map((c) => `<a class="li click" href="#/customers/${esc(c.id)}">
+          <span class="avatar" style="background:var(--blue-50);color:var(--blue)">🏪</span>
+          <div class="li-main"><div class="li-t">${esc(c.shopName)}</div><div class="li-s">${esc(c.ownerName || "")} · ${esc(c.mobile || "")} · ${esc(c.areaName || "")}</div></div>
+          <div class="right"><b style="color:${(c.balance || 0) > 0 ? "var(--amber)" : "var(--green)"}">${money(c.balance || 0)}</b><div class="tiny muted">${L("বকেয়া", "due")}</div></div></a>`).join("")}</div>` : empty(L("এই SR-এর কোনো কাস্টমার নেই", "No customers under this SR"), "🏪")}</div>`;
   }
 
   async function setStatus(status, note, extra = {}) {
