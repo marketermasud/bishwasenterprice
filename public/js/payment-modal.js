@@ -23,9 +23,10 @@ export function openPaymentModal(customer, { onDone } = {}) {
         <div class="field"><label>${L("চেকের তারিখ", "Cheque date")}</label><input class="input" id="pm-cdate" type="date"></div>
       </div>
       <div class="field"><label>${L("নোট", "Note")}</label><input class="input" id="pm-note"></div>
-      ${admin ? `<div class="hint">${L("আপনি (Super Admin) নিজে টাকা নিলে এটা সাথে সাথে যাচাইকৃত হবে, তবে বিক্রির কৃতিত্ব থাকবে কাস্টমারের SR-এর।", "Admin-received payments are verified immediately; attribution stays with the customer's SR.")}</div>`
-        : `<div class="hint">${L("অফিস যাচাই না করা পর্যন্ত এটা \"অপেক্ষমাণ\" থাকবে এবং বকেয়া কমবে না।", "Stays pending until the office verifies it.")}</div>`}`,
-    footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="pm-ok">${admin ? L("জমা নিন", "Receive") : L("জমা দিন", "Submit")}</button>`,
+      <div class="hint">${admin
+        ? L("টাকা নিলেই সাথে সাথে বকেয়া কমবে ও রেকর্ড হবে। বিক্রির কৃতিত্ব থাকবে কাস্টমারের SR-এর, এবং SR তার হিসাবেও এটা দেখতে পাবে।", "Receiving reduces the due immediately and is recorded. Attribution stays with the customer's SR, who will also see it.")
+        : L("টাকা নিলেই সাথে সাথে দোকানের বকেয়া কমবে ও রেকর্ড হবে। নগদ নিলে আপনার \"হাতে নগদ\"-এ যোগ হবে — পরে অফিসে জমা দেবেন।", "Receiving reduces the shop's due immediately and is recorded. Cash adds to your 'cash in hand' — deposit it at the office later.")}</div>`,
+    footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="pm-ok">${L("জমা নিন", "Receive")}</button>`,
   });
   const meth = $("#pm-method", m.el);
   meth.onchange = () => { $("#pm-cheque", m.el).classList.toggle("hide", meth.value !== "cheque"); $("#pm-ref-box", m.el).classList.toggle("hide", meth.value === "cash"); };
@@ -41,9 +42,9 @@ export function openPaymentModal(customer, { onDone } = {}) {
         chequeNo: $("#pm-cno", m.el).value.trim(), chequeBank: $("#pm-cbank", m.el).value.trim(), chequeDate: $("#pm-cdate", m.el).value,
       });
       m.close();
-      toast(admin ? L("কালেকশন যাচাইকৃত ও লেজারে উঠেছে", "Collection recorded") : L("কালেকশন জমা হয়েছে — যাচাইয়ের অপেক্ষায়", "Submitted — awaiting verification"));
+      toast(L("কালেকশন রেকর্ড হয়েছে — বকেয়া কমেছে", "Collection recorded — due reduced"));
       onDone && onDone(id);
-      if (admin) offerReceipt(customer, amount, round2((customer.balance || 0) - amount));
+      offerReceipt(customer, amount, round2((customer.balance || 0) - amount));
     } catch (err) { toast(errMsg(err), "err"); }
   });
 }

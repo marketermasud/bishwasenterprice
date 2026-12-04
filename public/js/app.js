@@ -54,7 +54,7 @@ function navItems() {
     { to: "/dashboard", i: "◧", t: L("ড্যাশবোর্ড", "Dashboard") },
     { to: "/orders", i: "🧾", t: L("অর্ডার", "Orders"), cnt: "orders" },
     { to: "/invoices", i: "📄", t: L("ইনভয়েস", "Invoices") },
-    { to: "/payments", i: "💳", t: L("কালেকশন", "Collections"), cnt: "payments" },
+    { to: "/payments", i: "💳", t: L("কালেকশন", "Collections") },
     { to: "/customers", i: "🏪", t: L("কাস্টমার ও লেজার", "Customers & ledger") },
     { sec: L("ব্যবস্থাপনা", "Manage") },
     { to: "/products", i: "📦", t: L("প্রোডাক্ট ও স্টক", "Products & stock") },
@@ -118,7 +118,6 @@ function startCounters() {
     }, () => {}));
   if (isAdmin()) {
     countUnsubs.push(onSnapshot(query(collection(db, "orders"), where("status", "==", "pending"), limit(99)), (s) => { counts.orders = s.size; paintCounts(); }, () => {}));
-    countUnsubs.push(onSnapshot(query(collection(db, "payments"), where("status", "==", "pending"), limit(99)), (s) => { counts.payments = s.size; paintCounts(); }, () => {}));
     countUnsubs.push(onSnapshot(query(collection(db, "users"), where("status", "==", "pending"), limit(99)), (s) => { counts.srs = s.size; paintCounts(); }, () => {}));
   }
 }

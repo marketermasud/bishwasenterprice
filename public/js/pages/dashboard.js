@@ -57,7 +57,7 @@ async function adminDash({ el }) {
   let chart = null;
   try {
     const inv = collection(db, "invoices"), pay = collection(db, "payments");
-    const [salesToday, salesMonth, salesAll, collToday, collMonth, due, customers, activeSr, pendingSr, pendOrders, pendPay, prodSnap] = await Promise.all([
+    const [salesToday, salesMonth, salesAll, collToday, collMonth, due, customers, activeSr, pendingSr, pendOrders, prodSnap] = await Promise.all([
       sumQ(query(inv, where("createdAt", ">=", TS(today))), "total"),
       sumQ(query(inv, where("createdAt", ">=", TS(month))), "total"),
       sumQ(inv, "total"),
@@ -68,7 +68,6 @@ async function adminDash({ el }) {
       cntQ(query(collection(db, "users"), where("role", "==", "sr"), where("status", "==", "active"))),
       cntQ(query(collection(db, "users"), where("status", "==", "pending"))),
       cntQ(query(collection(db, "orders"), where("status", "==", "pending"))),
-      cntQ(query(pay, where("status", "==", "pending"))),
       getDocs(collection(db, "products")),
     ]);
     const prods = prodSnap.docs.map((d) => d.data()).filter((x) => x.active !== false);
@@ -76,7 +75,6 @@ async function adminDash({ el }) {
     const low = prods.filter((x) => (x.minStock || 0) > 0 && available(x) <= x.minStock).length;
     const todos = [];
     if (pendOrders) todos.push(`<a class="li click" href="#/orders?s=pending"><span>🧾</span><div class="li-main"><div class="li-t">${num(pendOrders)} ${L("টি অর্ডার অনুমোদনের অপেক্ষায়", "orders awaiting approval")}</div></div><span>→</span></a>`);
-    if (pendPay) todos.push(`<a class="li click" href="#/payments"><span>💳</span><div class="li-main"><div class="li-t">${num(pendPay)} ${L("টি কালেকশন যাচাইয়ের অপেক্ষায়", "collections to verify")}</div></div><span>→</span></a>`);
     if (pendingSr) todos.push(`<a class="li click" href="#/srs"><span>👥</span><div class="li-main"><div class="li-t">${num(pendingSr)} ${L("টি নতুন SR আবেদন", "new SR applications")}</div></div><span>→</span></a>`);
     if (low) todos.push(`<a class="li click" href="#/products"><span>⚠</span><div class="li-main"><div class="li-t">${num(low)} ${L("টি প্রোডাক্টের স্টক কম", "products low on stock")}</div></div><span>→</span></a>`);
     if (!store.settings.lastBackupAt || Date.now() - store.settings.lastBackupAt.toDate() > 8 * 864e5) todos.push(`<a class="li click" href="#/settings?tab=backup"><span>💾</span><div class="li-main"><div class="li-t">${L("এক সপ্তাহের বেশি ব্যাকআপ নেওয়া হয়নি", "No backup in over a week")}</div></div><span>→</span></a>`);
@@ -152,16 +150,16 @@ async function srDash({ el }) {
     </div>`;
   const paintDuty = () => {
     const on = onDuty();
-    $("#duty", el).innerHTML = `<div class="row-between"><div><b>${on ? "🟢 " + L("কাজ চলছে — লোকেশন শেয়ার চালু", "On duty — location shared") : "⚪ " + L("কাজ শুরু করেননি", "Off duty")}</b>
-      <div class="small muted">${L("অ্যাপ খোলা থাকলে প্রতি ৩ মিনিটে লোকেশন যায়। \"কাজ শেষ\" চাপলে বন্ধ হয়।", "While the app is open, location is sent every 3 min. Stops on 'End duty'.")}</div></div>
-      <button class="btn ${on ? "btn-ghost" : "btn-primary"}" id="duty-btn">${on ? L("কাজ শেষ", "End duty") : L("কাজ শুরু", "Start duty")}</button></div>`;
-    $("#duty-btn", el).onclick = async () => { if (onDuty()) await stopDuty(); else startDuty(); setTimeout(paintDuty, 300); };
+    $("#duty", el).innerHTML = `<div class="row-between"><div><b>${on ? "🟢 " + L("কাজ চলছে — লোকেশন অফিসে শেয়ার হচ্ছে", "On duty — location shared with office") : "⚪ " + L("লোকেশন বন্ধ আছে", "Location off")}</b>
+      <div class="small muted">${L("কাজের সময় অ্যাপ খোলা থাকলে লোকেশন নিজে থেকে চালু হয়; শুধু অফিস দেখে। চাইলে আজকের মতো বন্ধ রাখতে পারেন।", "Location turns on automatically while the app is open during work; only the office sees it. You can pause it for today.")}</div></div>
+      <button class="btn ${on ? "btn-ghost" : "btn-primary"}" id="duty-btn">${on ? "⏸ " + L("আজকের মতো বন্ধ", "Pause today") : "▶ " + L("আবার চালু", "Resume")}</button></div>`;
+    $("#duty-btn", el).onclick = async () => { if (onDuty()) await stopDuty(true); else startDuty(); setTimeout(paintDuty, 300); };
   };
   paintDuty();
   try {
     const inv = collection(db, "invoices"), pay = collection(db, "payments");
     const mine = where("srId", "==", uid);
-    const [sToday, sMonth, cToday, cMonth, due, nCust, pendOrd, pendPay] = await Promise.all([
+    const [sToday, sMonth, cToday, cMonth, due, nCust, pendOrd, depSnap] = await Promise.all([
       sumQ(query(inv, mine, where("createdAt", ">=", TS(today))), "total"),
       sumQ(query(inv, mine, where("createdAt", ">=", TS(month))), "total"),
       sumQ(query(pay, mine, where("status", "==", "verified"), where("verifiedAt", ">=", TS(today))), "amount"),
@@ -169,8 +167,9 @@ async function srDash({ el }) {
       sumQ(query(collection(db, "customers"), where("assignedSrId", "==", uid)), "balance"),
       cntQ(query(collection(db, "customers"), where("assignedSrId", "==", uid))),
       cntQ(query(collection(db, "orders"), mine, where("status", "==", "pending"))),
-      sumQ(query(pay, mine, where("status", "==", "pending")), "amount"),
+      getDocs(query(collection(db, "deposits"), where("srId", "==", uid))),
     ]);
+    const deposited = depSnap.docs.reduce((s, d) => s + (d.data().amount || 0), 0);
     const comm = (p.commissionBasis === "sales" ? sMonth : cMonth) * (Number(p.commissionRate) || 0) / 100;
     const tgt = Number(p.target) || 0;
     $("#kpi", el).innerHTML = `
@@ -179,12 +178,12 @@ async function srDash({ el }) {
         <div class="small muted mt">${num(Math.round((sMonth / tgt) * 100))}% ${L("অর্জিত", "achieved")}</div></div>` : ""}
       <div class="grid g4 keep2">
         ${stat(L("আজকের বিক্রি", "Today's sales"), money(sToday), L("এই মাসে ", "Month: ") + money(sMonth), "🧾", "green", true)}
-        ${stat(L("আজকের যাচাইকৃত কালেকশন", "Today's verified collection"), money(cToday), L("এই মাসে ", "Month: ") + money(cMonth), "💳", "blue")}
+        ${stat(L("আজকের কালেকশন", "Today's collection"), money(cToday), L("এই মাসে ", "Month: ") + money(cMonth), "💳", "blue")}
         ${stat(L("আমার দোকানের মোট বকেয়া", "Outstanding (my shops)"), money(due), `${num(nCust)} ${L("টি দোকান", "shops")}`, "⏳", "amber")}
+        ${stat(L("হাতে নগদ (জমা দিতে হবে)", "Cash in hand"), money(p.cashInHand || 0), L("কোম্পানিতে জমা দিন", "deposit at office"), "💰", "amber")}
+        ${stat(L("কোম্পানিতে জমা দিয়েছি", "Deposited to company"), money(deposited), "", "🏦", "green")}
         ${stat(L("এই মাসের আনুমানিক কমিশন", "Est. commission (month)"), money(comm), `${num(p.commissionRate || 0)}%`, "★", "green")}
-        ${stat(L("হাতে নগদ (জমা দিতে হবে)", "Cash in hand"), money(p.cashInHand || 0), "", "💰", "amber")}
         ${stat(L("অপেক্ষমাণ অর্ডার", "Pending orders"), num(pendOrd), "", "🕒", "blue")}
-        ${stat(L("যাচাই বাকি কালেকশন", "Unverified collections"), money(pendPay), L("যাচাই না হওয়া পর্যন্ত গণনায় নেই", "Not counted until verified"), "⌛", "amber")}
         ${stat(L("বেতন", "Salary"), p.salary ? money(p.salary) : "—", { fixed: L("নির্দিষ্ট", "Fixed"), commission: L("শুধু কমিশন", "Commission"), both: L("বেতন + কমিশন", "Salary + comm.") }[p.salaryType] || "", "🪪", "blue")}
       </div>`;
     const [ro, rp] = await Promise.all([

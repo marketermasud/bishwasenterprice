@@ -240,13 +240,10 @@ export async function submitPayment(p) {
     status: "pending", receivedBy: admin ? "admin" : "sr", receivedByUid: me(), receivedByName: myName(),
     createdBy: me(), createdAt: serverTimestamp(),
   };
-  if (admin) {
-    await setDoc(doc(db, "payments", id), data);
-    await verifyPayment(id);
-  } else {
-    await setDoc(doc(db, "payments", id), data);
-    notify("admin", L("নতুন কালেকশন যাচাইয়ের অপেক্ষায়", "New collection to verify"), `${p.customerName} — ৳${data.amount} (${myName()})`, "#/payments");
-  }
+  // কালেকশন এখন সাথে সাথেই কার্যকর — SR করুক বা অ্যাডমিন, আলাদা অনুমোদন লাগে না।
+  await setDoc(doc(db, "payments", id), data);
+  await verifyPayment(id);
+  if (!admin) notify("admin", L("নতুন কালেকশন", "New collection"), `${p.customerName} — ৳${data.amount} (${myName()})`, "#/payments");
   return id;
 }
 
@@ -274,7 +271,8 @@ export async function verifyPayment(payId) {
     tx.update(pRef, { status: "verified", verifiedBy: me(), verifiedByName: myName(), verifiedAt: serverTimestamp(), balanceAfter: newBal });
     return { ...pd, newBal, mobile: cd.mobile, whatsapp: cd.whatsapp };
   });
-  if (r.receivedBy === "sr") notify(r.srId, L("কালেকশন যাচাই হয়েছে", "Collection verified"), `${r.customerName} — ৳${r.amount}`, "#/payments");
+  // অ্যাডমিন কোনো দোকান থেকে কালেকশন নিলে সেই দোকানের SR-কে জানানো হয় (SR তার হিসাবেও দেখবে)
+  if (r.receivedBy === "admin" && r.srId && r.srId !== me()) notify(r.srId, L("অফিস আপনার দোকান থেকে কালেকশন নিয়েছে", "Office collected from your shop"), `${r.customerName} — ৳${r.amount}`, "#/payments");
   audit("payment.verify", payId, { amount: r.amount });
   return r;
 }

@@ -8,11 +8,11 @@ import { openPaymentModal, offerReceipt } from "../payment-modal.js";
 export default function render({ el, setTitle }) {
   const admin = isAdmin();
   setTitle(L("কালেকশন", "Collections"));
-  let tab = admin ? "pending" : "all", rows = [], unsub = null;
-  el.innerHTML = pageHead(L("কালেকশন", "Collections"), admin ? L("SR-দের জমা দেওয়া টাকা যাচাই করুন — যাচাইয়ের পরেই বকেয়া কমে", "Verify SR collections — dues reduce only after verification") : "",
+  let tab = admin ? "verified" : "all", rows = [], unsub = null;
+  el.innerHTML = pageHead(L("কালেকশন", "Collections"), L("কালেকশন নিলেই সাথে সাথে দোকানের বকেয়া কমে যায় ও রেকর্ড হয়।", "Every collection instantly reduces the shop's due and is recorded."),
     `<button class="btn btn-primary" id="new">＋ ${L("নতুন কালেকশন", "New collection")}</button>`) + `<div class="tabs" id="tabs"></div><div id="sum" class="mb"></div><div id="list">${skeleton(4)}</div>`;
-  const TABS = admin ? [["pending", L("যাচাইয়ের অপেক্ষায়", "To verify")], ["verified", L("যাচাইকৃত", "Verified")], ["rejected", L("বাতিল", "Rejected")]]
-    : [["all", L("সব", "All")], ["pending", L("অপেক্ষমাণ", "Pending")], ["verified", L("যাচাইকৃত", "Verified")], ["rejected", L("বাতিল", "Rejected")]];
+  const TABS = admin ? [["verified", L("সব কালেকশন", "All collections")], ["rejected", L("বাতিল", "Cancelled")]]
+    : [["all", L("সব", "All")], ["verified", L("কালেকশন", "Collections")], ["rejected", L("বাতিল", "Cancelled")]];
   const methods = PAY_METHODS();
   const paintTabs = () => {
     $("#tabs", el).innerHTML = TABS.map(([k, t]) => `<button class="tab ${tab === k ? "on" : ""}" data-t="${k}">${t}</button>`).join("");
@@ -27,7 +27,6 @@ export default function render({ el, setTitle }) {
         <div class="li-main"><div class="li-t"><a href="#/customers/${p.customerId}">${esc(p.customerName)}</a> — ${money(p.amount)}</div>
           <div class="li-s">${esc(methods[p.method] || p.method)}${p.ref ? " · " + esc(p.ref) : ""}${p.method === "cheque" ? ` · ${L("চেক", "Chq")} ${esc(p.chequeNo)} ${esc(p.chequeBank)} ${esc(p.chequeDate)}` : ""} · ${fmtDate(p.createdAt, true)}${admin ? " · " + esc(p.receivedByName || p.srName) : ""}${p.note ? " · " + esc(p.note) : ""}${p.rejectReason ? " · ✖ " + esc(p.rejectReason) : ""}</div></div>
         <div class="row">${statusBadge(p.status)}
-          ${admin && p.status === "pending" ? `<button class="btn btn-primary btn-sm" data-v="${p.id}">✓ ${L("যাচাই", "Verify")}</button><button class="btn btn-ghost btn-sm" data-r="${p.id}">✖</button>` : ""}
           ${p.status === "verified" ? `<button class="btn btn-ghost btn-sm" data-wa="${p.id}" title="WhatsApp">🟢 ${L("রসিদ", "Receipt")}</button>` : ""}</div>
       </div>`).join("")}</div>` : `<div class="card">${empty(tab === "pending" && admin ? L("যাচাইয়ের অপেক্ষায় কিছু নেই 🎉", "Nothing to verify 🎉") : L("কিছু নেই", "Nothing here"), "💳")}</div>`;
     $$("[data-v]", el).forEach((b) => (b.onclick = () => withBusy(b, async () => {
