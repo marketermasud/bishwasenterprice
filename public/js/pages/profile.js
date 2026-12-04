@@ -1,46 +1,96 @@
 import { auth, db, doc, updateDoc, signOut, sendPasswordResetEmail, collection, query, where, orderBy, limit, getDocs } from "../firebase.js";
 import { store, isAdmin, subscribe } from "../store.js";
-import { L, esc, $, toast, errMsg, compressImage, money, fmtDate, num, setLang, getLang } from "../utils.js";
-import { pageHead, kv, avatar } from "../ui.js";
+import { L, esc, $, $$, toast, errMsg, compressImage, money, fmtDate, num, setLang, getLang, openModal, normalizeBDMobile } from "../utils.js";
+import { pageHead, kv, avatar, withBusy } from "../ui.js";
 import { canInstall, promptInstall, startDuty, stopDuty, onDuty } from "../app.js";
+
+// Super Admin নিজের সব তথ্য বদলাতে পারেন; SR শুধু মোবাইল, ঠিকানা ও ছবি (বাকিটা অফিস ঠিক করে)
+const ADMIN_FIELDS = () => [
+  ["name", L("পূর্ণ নাম", "Full name"), "text", true],
+  ["designation", L("পদবি", "Designation"), "text"],
+  ["phone", L("মোবাইল", "Mobile"), "tel", true],
+  ["phone2", L("বিকল্প মোবাইল", "Alternate mobile"), "tel"],
+  ["contactEmail", L("যোগাযোগের ইমেইল", "Contact email"), "email"],
+  ["fatherName", L("পিতার নাম", "Father's name"), "text"],
+  ["dob", L("জন্ম তারিখ", "Date of birth"), "date"],
+  ["nid", L("NID নম্বর", "NID number"), "text"],
+  ["presentAddress", L("বর্তমান ঠিকানা", "Present address"), "textarea"],
+  ["permanentAddress", L("স্থায়ী ঠিকানা", "Permanent address"), "textarea"],
+  ["emergencyName", L("জরুরি যোগাযোগ (নাম)", "Emergency contact name"), "text"],
+  ["emergencyPhone", L("জরুরি যোগাযোগ (মোবাইল)", "Emergency phone"), "tel"],
+  ["bio", L("নিজের সম্পর্কে / নোট", "About / notes"), "textarea"],
+];
+const SR_FIELDS = () => [
+  ["phone", L("মোবাইল", "Mobile"), "tel", true],
+  ["presentAddress", L("বর্তমান ঠিকানা", "Present address"), "textarea"],
+];
 
 export default function render({ el, setTitle, go }) {
   setTitle(L("আমার প্রোফাইল", "My profile"));
   const paint = async () => {
     const p = store.profile;
-    el.innerHTML = pageHead(L("আমার প্রোফাইল", "My profile")) + `
+    const admin = isAdmin();
+    const fields = admin ? ADMIN_FIELDS() : SR_FIELDS();
+    el.innerHTML = pageHead(L("আমার প্রোফাইল", "My profile"), "", `<button class="btn btn-primary" id="edit">✎ ${L("তথ্য সম্পাদনা", "Edit details")}</button>`) + `
       <div class="grid g2">
         <div class="card center">${avatar(p, "lg")}
-          <h2 style="margin-top:10px">${esc(p.name)}</h2><div class="muted">${esc(p.email)}</div>
+          <h2 style="margin-top:10px">${esc(p.name)}</h2>
+          <div class="muted">${esc(p.designation || (admin ? "Super Admin" : "Sales Representative"))}</div>
+          <div class="small muted">${esc(p.email)}</div>
           <div class="row mt" style="justify-content:center"><label class="btn btn-ghost btn-sm" for="ph">📷 ${L("ছবি বদল", "Change photo")}</label><input type="file" id="ph" accept="image/*" hidden></div>
           <div class="divider"></div>
           <div class="grid" style="gap:8px">
-            ${!isAdmin() ? `<button class="btn ${onDuty() ? "btn-ghost" : "btn-primary"}" id="duty">${onDuty() ? "⏹ " + L("কাজ শেষ (লোকেশন বন্ধ)", "End duty") : "▶ " + L("কাজ শুরু (লোকেশন চালু)", "Start duty")}</button>` : ""}
+            ${!admin ? `<button class="btn ${onDuty() ? "btn-ghost" : "btn-primary"}" id="duty">${onDuty() ? "⏹ " + L("কাজ শেষ (লোকেশন বন্ধ)", "End duty") : "▶ " + L("কাজ শুরু (লোকেশন চালু)", "Start duty")}</button>` : ""}
             <button class="btn btn-ghost" id="lang">🌐 ${getLang() === "bn" ? "Switch to English" : "বাংলায় দেখুন"}</button>
-            <button class="btn btn-ghost" id="install" ${canInstall() ? "" : "hidden"}>📲 ${L("ফোনে অ্যাপ হিসেবে ইনস্টল করুন", "Install as app")}</button>
+            <button class="btn btn-ghost ${canInstall() ? "" : "hide"}" id="install">📲 ${L("ফোনে অ্যাপ হিসেবে ইনস্টল করুন", "Install as app")}</button>
             <button class="btn btn-ghost" id="pw">🔑 ${L("পাসওয়ার্ড রিসেট ইমেইল", "Password reset email")}</button>
             <button class="btn btn-danger" id="out">⎋ ${L("লগআউট", "Log out")}</button>
           </div>
           <p class="small muted mt">${L("iPhone-এ ইনস্টল: Safari → Share → Add to Home Screen", "iPhone: Safari → Share → Add to Home Screen")}</p>
         </div>
         <div class="grid" style="align-content:start">
-          <div class="card">${kv([
-            [L("মোবাইল", "Mobile"), esc(p.phone)], [L("ভূমিকা", "Role"), isAdmin() ? "Super Admin" : "Sales Representative"],
-            !isAdmin() ? [L("এলাকা", "Areas"), esc((p.areaNames || []).join(", "))] : null,
-            !isAdmin() ? [L("হাতে নগদ", "Cash in hand"), money(p.cashInHand || 0)] : null,
-            !isAdmin() ? [L("কমিশন", "Commission"), `${num(p.commissionRate || 0)}%`] : null,
-            [L("ঠিকানা", "Address"), esc(p.presentAddress)],
-          ])}</div>
-          ${!isAdmin() ? `<div class="card"><div class="card-head"><h3>${L("আমার ক্যাশ জমার ইতিহাস", "My deposits")}</h3></div><div id="deps" class="small muted">…</div></div>` : ""}
+          <div class="card"><div class="card-head"><h3>${L("আমার তথ্য", "My details")}</h3></div>${kv([
+            [L("ভূমিকা", "Role"), admin ? "Super Admin" : "Sales Representative"],
+            [L("লগইন ইমেইল", "Login email"), esc(p.email)],
+            ...(admin ? ADMIN_FIELDS() : [["phone", L("মোবাইল", "Mobile")], ["presentAddress", L("বর্তমান ঠিকানা", "Present address")], ["permanentAddress", L("স্থায়ী ঠিকানা", "Permanent address")]])
+              .filter(([k]) => k !== "name").map(([k, t]) => [t, esc(k === "dob" ? (p[k] || "") : p[k] || "") || "—"]),
+            !admin ? [L("এলাকা", "Areas"), esc((p.areaNames || []).join(", "))] : null,
+            !admin ? [L("হাতে নগদ", "Cash in hand"), money(p.cashInHand || 0)] : null,
+            !admin ? [L("কমিশন", "Commission"), `${num(p.commissionRate || 0)}%`] : null,
+            ["UID", `<code class="tiny" style="word-break:break-all">${esc(store.user.uid)}</code>`],
+          ])}
+          ${!admin ? `<p class="hint mt">${L("নাম, এলাকা, বেতন ও কমিশন বদলাতে অফিসে যোগাযোগ করুন।", "Contact the office to change name, area or pay.")}</p>` : ""}</div>
+          ${!admin ? `<div class="card"><div class="card-head"><h3>${L("আমার ক্যাশ জমার ইতিহাস", "My deposits")}</h3></div><div id="deps" class="small muted">…</div></div>` : ""}
         </div>
       </div>`;
+
+    $("#edit", el).onclick = () => {
+      const m = openModal({
+        title: L("তথ্য সম্পাদনা", "Edit details"), size: "lg",
+        body: `<div class="grid g2">${fields.map(([k, t, type, req]) => `<div class="field" ${type === "textarea" ? 'style="grid-column:1/-1"' : ""}><label class="${req ? "req" : ""}">${t}</label>${type === "textarea"
+          ? `<textarea class="input" data-k="${k}" rows="2">${esc(p[k] || "")}</textarea>`
+          : `<input class="input" data-k="${k}" type="${type}" value="${esc(p[k] || "")}">`}</div>`).join("")}</div>
+          <p class="hint">${L("লগইন ইমেইল বা পাসওয়ার্ড বদলাতে Firebase Console → Authentication ব্যবহার করুন, অথবা \"পাসওয়ার্ড রিসেট ইমেইল\" চাপুন।", "Change login email/password in Firebase Console → Authentication, or use 'Password reset email'.")}</p>`,
+        footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="e-ok">${L("সংরক্ষণ", "Save")}</button>`,
+      });
+      $("#e-ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
+        const upd = {};
+        $$("[data-k]", m.el).forEach((i) => (upd[i.dataset.k] = i.value.trim()));
+        for (const [k, t, , req] of fields) if (req && !upd[k]) return toast(`${t} ${L("দিন", "is required")}`, "err");
+        for (const k of ["phone", "phone2", "emergencyPhone"]) {
+          if (upd[k]) { const n = normalizeBDMobile(upd[k]); if (!n) return toast(L("মোবাইল নম্বর সঠিক নয়", "Invalid mobile number"), "err"); upd[k] = n; }
+        }
+        try { await updateDoc(doc(db, "users", store.user.uid), upd); toast(L("সংরক্ষিত", "Saved")); m.close(); }
+        catch (er) { toast(errMsg(er), "err"); }
+      });
+    };
     $("#ph", el).onchange = async (e) => { try { const photo = await compressImage(e.target.files[0], { size: 192, maxKB: 40 }); await updateDoc(doc(db, "users", store.user.uid), { photo }); toast(L("ছবি আপডেট হয়েছে", "Photo updated")); } catch (er) { toast(errMsg(er), "err"); } };
     const d = $("#duty", el); if (d) d.onclick = async () => { if (onDuty()) await stopDuty(); else startDuty(); setTimeout(paint, 400); };
     $("#lang", el).onclick = () => { setLang(getLang() === "bn" ? "en" : "bn"); location.reload(); };
     $("#install", el).onclick = promptInstall;
     $("#pw", el).onclick = async () => { try { await sendPasswordResetEmail(auth, store.profile.email); toast(L("ইমেইলে লিংক পাঠানো হয়েছে", "Reset link sent")); } catch (er) { toast(errMsg(er), "err"); } };
     $("#out", el).onclick = async () => { if (onDuty()) await stopDuty(); await signOut(auth); go("/login"); };
-    if (!isAdmin()) {
+    if (!admin) {
       try {
         const s = await getDocs(query(collection(db, "deposits"), where("srId", "==", store.user.uid), orderBy("at", "desc"), limit(20)));
         $("#deps", el).innerHTML = s.empty ? L("এখনও কোনো জমা নেই", "No deposits yet") : `<div class="list">${s.docs.map((x) => `<div class="li"><div class="li-main"><div class="li-t">${money(x.data().amount)}</div><div class="li-s">${fmtDate(x.data().at, true)} · ${esc(x.data().method)}</div></div></div>`).join("")}</div>`;

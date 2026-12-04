@@ -1,5 +1,5 @@
 import {
-  auth, db, onAuthStateChanged, signOut, doc, onSnapshot, collection, query, where, limit, updateDoc, serverTimestamp,
+  auth, db, onAuthStateChanged, signOut, doc, onSnapshot, collection, query, where, limit, updateDoc, serverTimestamp, setDoc, getDoc,
 } from "./firebase.js";
 import { store, emit, subscribe, isAdmin, isSR, startSettingsListener, logoHTML } from "./store.js";
 import { L, esc, $, $$, toast, setLang, getLang, initials, errMsg } from "./utils.js";
@@ -9,7 +9,6 @@ import { L, esc, $, $$, toast, setLang, getLang, initials, errMsg } from "./util
 const ROUTES = [
   { path: "/login", page: "login", role: "public" },
   { path: "/register", page: "register", role: "public" },
-  { path: "/setup", page: "setup", role: "public" },
   { path: "/pending", page: "pending", role: "auth" },
   { path: "/dashboard", page: "dashboard", role: "any" },
   { path: "/orders", page: "orders", role: "any" },
@@ -66,6 +65,7 @@ function navItems() {
     { sec: L("সিস্টেম", "System") },
     { to: "/notifications", i: "🔔", t: L("নোটিফিকেশন", "Notifications") },
     { to: "/settings", i: "⚙", t: L("সেটিংস ও ব্যাকআপ", "Settings & backup") },
+    { to: "/profile", i: "👤", t: L("আমার প্রোফাইল", "My profile") },
   ];
   return [
     { sec: L("মূল", "Main") },
@@ -139,8 +139,8 @@ function buildLayout() {
       </div>
       <nav class="side-nav" id="side-nav"></nav>
       <div class="side-foot">
-        ${p.photo ? `<img class="avatar" src="${p.photo}" alt="">` : `<span class="avatar">${esc(initials(p.name))}</span>`}
-        <div style="flex:1;min-width:0"><div style="color:#fff;font-weight:600;font-size:.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.name)}</div>
+        <a href="#/profile" id="sb-av">${p.photo ? `<img class="avatar" src="${p.photo}" alt="">` : `<span class="avatar">${esc(initials(p.name))}</span>`}</a>
+        <div style="flex:1;min-width:0"><div id="sb-uname" style="color:#fff;font-weight:600;font-size:.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.name)}</div>
         <div class="tiny" style="color:#8fb3a5">${esc(p.email || "")}</div></div>
         <button class="icon-btn" id="logout-btn" title="${L("লগআউট", "Logout")}" style="color:#cfe1da">⎋</button>
       </div>
@@ -200,7 +200,7 @@ async function router() {
 
   if (!r) return go(loggedIn ? "/dashboard" : "/login");
   if (r.role === "public") {
-    if (loggedIn && p && p.status === "active" && r.page !== "setup") return go("/dashboard");
+    if (loggedIn && p && p.status === "active") return go("/dashboard");
     layoutBuilt = false;
     return mountPage(r, $("#root"), seq);
   }
@@ -264,6 +264,11 @@ export const onDuty = () => watchId != null;
 setLang(localStorage.getItem("be_lang") || "bn");
 startSettingsListener();
 subscribe((what) => {
+  if (what === "profile" && layoutBuilt && store.profile) {
+    const p = store.profile;
+    const n = $("#sb-uname"); if (n) n.textContent = p.name || "";
+    const av = $("#sb-av"); if (av) av.innerHTML = p.photo ? `<img class="avatar" src="${p.photo}" alt="">` : `<span class="avatar">${esc(initials(p.name))}</span>`;
+  }
   if ((what === "settings" || what === "logo") && layoutBuilt) {
     const s = store.settings;
     const n = $("#sb-name"); if (n) n.textContent = getLang() === "en" ? s.nameEn : s.nameBn;
@@ -272,24 +277,58 @@ subscribe((what) => {
 });
 
 let profileUnsub = null, firstRoute = true;
+
+// ===== Super Admin =====
+// কে Super Admin তা ঠিক হয় firestore.rules-এর ADMIN তালিকা (UID বা ইমেইল) থেকে।
+// লগইনের পর অ্যাপ নিজে থেকে প্রোফাইলটাকে Super Admin হিসেবে লেখার চেষ্টা করে —
+// rules-এর তালিকায় থাকলে সফল হয়, না থাকলে Firebase নিজেই আটকে দেয়।
+let claimTried = null, verifiedFor = null;
+async function tryClaimAdmin(user, existing) {
+  try {
+    const data = { role: "super_admin", status: "active", email: (user.email || "").toLowerCase(), adminSince: existing?.adminSince || serverTimestamp() };
+    if (!existing?.name) data.name = user.displayName || (user.email || "Admin").split("@")[0];
+    if (!existing) { data.createdAt = serverTimestamp(); data.cashInHand = 0; }
+    await setDoc(doc(db, "users", user.uid), data, { merge: true });
+    return true;
+  } catch (e) { return false; }
+}
+/** প্রোফাইলে super_admin লেখা থাকলেও rules-এর তালিকা থেকে বাদ পড়লে আর অ্যাডমিন নয় */
+async function verifyAdmin() {
+  try { await getDoc(doc(db, "counters", "invoice")); return true; }
+  catch (e) { return e.code !== "permission-denied"; }
+}
+
 onAuthStateChanged(auth, (user) => {
   store.user = user;
   if (profileUnsub) { profileUnsub(); profileUnsub = null; }
   countUnsubs.forEach((u) => u()); countUnsubs = [];
+  claimTried = null; verifiedFor = null;
   if (!user) {
     store.profile = null; layoutBuilt = false;
     if (onDuty()) stopDuty();
     router(); firstRoute = false; return;
   }
-  profileUnsub = onSnapshot(doc(db, "users", user.uid), (snap) => {
+  profileUnsub = onSnapshot(doc(db, "users", user.uid), async (snap) => {
+    let prof = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+    // Super Admin তালিকায় আছেন কিনা একবার চেষ্টা করে দেখি (রেজিস্ট্রেশন চলাকালীন নয়)
+    if ((!prof || prof.role !== "super_admin") && claimTried !== user.uid && !window.__holdRoute) {
+      claimTried = user.uid;
+      if (await tryClaimAdmin(user, prof)) return; // সফল হলে snapshot আবার আসবে
+    }
+    if (prof?.role === "super_admin" && prof.status === "active") {
+      if (verifiedFor !== user.uid) {
+        if (!(await verifyAdmin())) prof = { ...prof, status: "admin_revoked" };
+        else verifiedFor = user.uid;
+      }
+    }
     const prev = store.profile;
-    store.profile = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+    store.profile = prof;
     emit("profile");
-    const statusChanged = !prev || prev.status !== store.profile?.status || prev.role !== store.profile?.role;
+    const statusChanged = !prev || prev.status !== prof?.status || prev.role !== prof?.role;
     if (statusChanged || firstRoute) {
       layoutBuilt = false; firstRoute = false;
-      if (store.profile?.status === "active" && store.profile.role === "sr" && localStorage.getItem("be_duty") === "1") startDuty();
-      if (store.profile && store.profile.status !== "active" && onDuty()) stopDuty();
+      if (prof?.status === "active" && prof.role === "sr" && localStorage.getItem("be_duty") === "1") startDuty();
+      if (prof && prof.status !== "active" && onDuty()) stopDuty();
       router();
     }
   }, (e) => {
