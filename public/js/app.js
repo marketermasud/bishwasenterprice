@@ -1,0 +1,308 @@
+import {
+  auth, db, onAuthStateChanged, signOut, doc, onSnapshot, collection, query, where, limit, updateDoc, serverTimestamp,
+} from "./firebase.js";
+import { store, emit, subscribe, isAdmin, isSR, startSettingsListener, logoHTML } from "./store.js";
+import { L, esc, $, $$, toast, setLang, getLang, initials, errMsg } from "./utils.js";
+
+// ===== রুট টেবিল =====
+// role: public | any (যেকোনো সক্রিয় ইউজার) | admin | sr
+const ROUTES = [
+  { path: "/login", page: "login", role: "public" },
+  { path: "/register", page: "register", role: "public" },
+  { path: "/setup", page: "setup", role: "public" },
+  { path: "/pending", page: "pending", role: "auth" },
+  { path: "/dashboard", page: "dashboard", role: "any" },
+  { path: "/orders", page: "orders", role: "any" },
+  { path: "/orders/new", page: "order-new", role: "any" },
+  { path: "/orders/:id", page: "order-view", role: "any" },
+  { path: "/invoices", page: "invoices", role: "any" },
+  { path: "/invoices/:id", page: "invoice-view", role: "any" },
+  { path: "/payments", page: "payments", role: "any" },
+  { path: "/customers", page: "customers", role: "any" },
+  { path: "/customers/:id", page: "customer-view", role: "any" },
+  { path: "/products", page: "products", role: "any" },
+  { path: "/areas", page: "areas", role: "admin" },
+  { path: "/srs", page: "srs", role: "admin" },
+  { path: "/srs/:id", page: "sr-view", role: "admin" },
+  { path: "/cash", page: "cash", role: "admin" },
+  { path: "/tracking", page: "tracking", role: "admin" },
+  { path: "/notifications", page: "notifications", role: "any" },
+  { path: "/settings", page: "settings", role: "admin" },
+  { path: "/profile", page: "profile", role: "any" },
+];
+
+function matchRoute(hash) {
+  const path = (hash.replace(/^#/, "") || "/dashboard").split("?")[0];
+  for (const r of ROUTES) {
+    const pa = r.path.split("/"), pb = path.split("/");
+    if (pa.length !== pb.length) continue;
+    const params = {}; let ok = true;
+    for (let i = 0; i < pa.length; i++) {
+      if (pa[i].startsWith(":")) params[pa[i].slice(1)] = decodeURIComponent(pb[i]);
+      else if (pa[i] !== pb[i]) { ok = false; break; }
+    }
+    if (ok) return { ...r, params, path };
+  }
+  return null;
+}
+export const qs = () => new URLSearchParams((location.hash.split("?")[1]) || "");
+export const go = (path) => { if (location.hash !== "#" + path) location.hash = path; else router(); };
+
+// ===== নেভিগেশন =====
+function navItems() {
+  if (isAdmin()) return [
+    { sec: L("মূল", "Main") },
+    { to: "/dashboard", i: "◧", t: L("ড্যাশবোর্ড", "Dashboard") },
+    { to: "/orders", i: "🧾", t: L("অর্ডার", "Orders"), cnt: "orders" },
+    { to: "/invoices", i: "📄", t: L("ইনভয়েস", "Invoices") },
+    { to: "/payments", i: "💳", t: L("কালেকশন", "Collections"), cnt: "payments" },
+    { to: "/customers", i: "🏪", t: L("কাস্টমার ও লেজার", "Customers & ledger") },
+    { sec: L("ব্যবস্থাপনা", "Manage") },
+    { to: "/products", i: "📦", t: L("প্রোডাক্ট ও স্টক", "Products & stock") },
+    { to: "/srs", i: "👥", t: L("SR ব্যবস্থাপনা", "Sales reps"), cnt: "srs" },
+    { to: "/cash", i: "💰", t: L("SR ক্যাশ ও জমা", "SR cash & deposits") },
+    { to: "/areas", i: "📍", t: L("এলাকা", "Areas") },
+    { to: "/tracking", i: "🛰", t: L("SR লোকেশন ও ভিজিট", "SR tracking") },
+    { sec: L("সিস্টেম", "System") },
+    { to: "/notifications", i: "🔔", t: L("নোটিফিকেশন", "Notifications") },
+    { to: "/settings", i: "⚙", t: L("সেটিংস ও ব্যাকআপ", "Settings & backup") },
+  ];
+  return [
+    { sec: L("মূল", "Main") },
+    { to: "/dashboard", i: "◧", t: L("ড্যাশবোর্ড", "Dashboard") },
+    { to: "/orders/new", i: "＋", t: L("নতুন অর্ডার", "New order") },
+    { to: "/orders", i: "🧾", t: L("আমার অর্ডার", "My orders") },
+    { to: "/invoices", i: "📄", t: L("ইনভয়েস", "Invoices") },
+    { to: "/payments", i: "💳", t: L("কালেকশন", "Collections") },
+    { to: "/customers", i: "🏪", t: L("আমার কাস্টমার", "My customers") },
+    { to: "/products", i: "📦", t: L("স্টক দেখুন", "Stock") },
+    { sec: L("অন্যান্য", "Other") },
+    { to: "/notifications", i: "🔔", t: L("নোটিফিকেশন", "Notifications") },
+    { to: "/profile", i: "👤", t: L("আমার প্রোফাইল", "My profile") },
+  ];
+}
+function bottomItems() {
+  if (isAdmin()) return [
+    { to: "/dashboard", i: "◧", t: L("হোম", "Home") },
+    { to: "/orders", i: "🧾", t: L("অর্ডার", "Orders") },
+    { to: "/orders/new", i: "＋", t: L("বিক্রি", "Sell"), fab: true },
+    { to: "/payments", i: "💳", t: L("কালেকশন", "Collect") },
+    { menu: true, i: "☰", t: L("মেনু", "Menu") },
+  ];
+  return [
+    { to: "/dashboard", i: "◧", t: L("হোম", "Home") },
+    { to: "/customers", i: "🏪", t: L("কাস্টমার", "Shops") },
+    { to: "/orders/new", i: "＋", t: L("অর্ডার", "Order"), fab: true },
+    { to: "/payments", i: "💳", t: L("কালেকশন", "Collect") },
+    { menu: true, i: "☰", t: L("মেনু", "Menu") },
+  ];
+}
+
+const counts = { orders: 0, payments: 0, srs: 0, notif: 0 };
+let countUnsubs = [];
+function startCounters() {
+  countUnsubs.forEach((u) => u()); countUnsubs = []; counts._init = false;
+  const me = store.user.uid;
+  const to = isAdmin() ? "admin" : me;
+  countUnsubs.push(onSnapshot(query(collection(db, "notifications"), where("to", "==", to), where("read", "==", false), limit(99)),
+    (s) => {
+      // অ্যাপ খোলা কিন্তু অন্য ট্যাবে থাকলে ফোন/কম্পিউটারে নোটিফিকেশন দেখাই (ফ্রি, সার্ভার ছাড়া)
+      s.docChanges().forEach((ch) => {
+        if (ch.type !== "added" || ch.doc.metadata.hasPendingWrites || counts._init !== true) return;
+        const n = ch.doc.data();
+        if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+          try { new Notification(n.title, { body: n.body || "", icon: "/icons/icon-192.png", tag: ch.doc.id }); } catch {}
+        } else toast("🔔 " + n.title);
+      });
+      counts._init = true; counts.notif = s.size; paintCounts();
+    }, () => {}));
+  if (isAdmin()) {
+    countUnsubs.push(onSnapshot(query(collection(db, "orders"), where("status", "==", "pending"), limit(99)), (s) => { counts.orders = s.size; paintCounts(); }, () => {}));
+    countUnsubs.push(onSnapshot(query(collection(db, "payments"), where("status", "==", "pending"), limit(99)), (s) => { counts.payments = s.size; paintCounts(); }, () => {}));
+    countUnsubs.push(onSnapshot(query(collection(db, "users"), where("status", "==", "pending"), limit(99)), (s) => { counts.srs = s.size; paintCounts(); }, () => {}));
+  }
+}
+function paintCounts() {
+  $$("[data-cnt]").forEach((el) => { const n = counts[el.dataset.cnt] || 0; el.textContent = n > 98 ? "99+" : n; el.classList.toggle("hide", !n); });
+}
+
+let layoutBuilt = false;
+function buildLayout() {
+  const p = store.profile, s = store.settings;
+  const root = $("#root");
+  root.innerHTML = `
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="side-brand">
+        <span id="sb-logo">${logoHTML(40)}</span>
+        <div><div class="nm" id="sb-name">${esc(getLang() === "en" ? s.nameEn : s.nameBn)}</div><div class="sub">ERP · ${isAdmin() ? "SUPER ADMIN" : "SALES REP"}</div></div>
+      </div>
+      <nav class="side-nav" id="side-nav"></nav>
+      <div class="side-foot">
+        ${p.photo ? `<img class="avatar" src="${p.photo}" alt="">` : `<span class="avatar">${esc(initials(p.name))}</span>`}
+        <div style="flex:1;min-width:0"><div style="color:#fff;font-weight:600;font-size:.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.name)}</div>
+        <div class="tiny" style="color:#8fb3a5">${esc(p.email || "")}</div></div>
+        <button class="icon-btn" id="logout-btn" title="${L("লগআউট", "Logout")}" style="color:#cfe1da">⎋</button>
+      </div>
+    </aside>
+    <div class="scrim" id="scrim"></div>
+    <div class="main">
+      <div id="net" class="net-banner hide">${L("ইন্টারনেট নেই — কাজ ফোনে জমা থাকবে, নেট এলে পাঠানো হবে", "Offline — changes will sync when online")}</div>
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menu-btn" aria-label="menu">☰</button>
+        <div class="ttl" id="page-title"></div>
+        <span id="track-ind" class="badge badge-green hide" title="${L("লোকেশন শেয়ার চালু", "Location sharing on")}">📍 ${L("কাজ চলছে", "On duty")}</span>
+        <button class="lang-switch" id="lang-btn">${getLang() === "bn" ? "EN" : "বাং"}</button>
+        <a class="icon-btn" href="#/notifications" aria-label="notifications">🔔<span class="dot-cnt hide" data-cnt="notif"></span></a>
+      </header>
+      <main class="content" id="view"></main>
+    </div>
+    <nav class="bottom-nav" id="bottom-nav"></nav>
+  </div>`;
+  $("#logout-btn").onclick = async () => { await signOut(auth); go("/login"); };
+  const closeMenu = () => { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); };
+  $("#menu-btn").onclick = () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("open"); };
+  $("#scrim").onclick = closeMenu;
+  $("#side-nav").addEventListener("click", (e) => { if (e.target.closest("a")) closeMenu(); });
+  $("#lang-btn").onclick = () => { setLang(getLang() === "bn" ? "en" : "bn"); layoutBuilt = false; router(); };
+  window.addEventListener("online", net); window.addEventListener("offline", net); net();
+  renderNav();
+  layoutBuilt = true;
+  startCounters();
+}
+function net() { const n = $("#net"); if (n) n.classList.toggle("hide", navigator.onLine); }
+function renderNav() {
+  const cur = (location.hash.replace(/^#/, "") || "/dashboard").split("?")[0];
+  const items = navItems();
+  const isOn = (to) => cur === to || (to !== "/dashboard" && to !== "/orders/new" && cur.startsWith(to + "/") && !(to === "/orders" && cur === "/orders/new"));
+  $("#side-nav").innerHTML = items.map((it) => it.sec ? `<div class="nav-sec">${it.sec}</div>` :
+    `<a class="nav-a ${isOn(it.to) ? "on" : ""}" href="#${it.to}"><span class="i">${it.i}</span>${it.t}${it.cnt ? `<span class="cnt hide" data-cnt="${it.cnt}"></span>` : ""}</a>`).join("");
+  $("#bottom-nav").innerHTML = bottomItems().map((it) => it.menu
+    ? `<a href="javascript:void 0" id="bn-menu"><span class="i">${it.i}</span>${it.t}</a>`
+    : `<a href="#${it.to}" class="${it.fab ? "fab" : ""} ${cur === it.to ? "on" : ""}"><span class="i">${it.i}</span>${it.t}</a>`).join("");
+  const bm = $("#bn-menu"); if (bm) bm.onclick = () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("open"); };
+  paintCounts();
+}
+export function setTitle(t) { const el = $("#page-title"); if (el) el.textContent = t; }
+
+// ===== রাউটার =====
+let cleanup = null, routeSeq = 0;
+async function router() {
+  if (window.__holdRoute || store.user === undefined) return;
+  const seq = ++routeSeq;
+  // পাতা বদলালে খোলা মোডাল বন্ধ
+  document.querySelectorAll(".modal-wrap").forEach((m) => m.remove());
+  document.body.classList.remove("no-scroll");
+  if (cleanup) { try { cleanup(); } catch {} cleanup = null; }
+  const r = matchRoute(location.hash || "#/dashboard");
+  const loggedIn = !!store.user;
+  const p = store.profile;
+
+  if (!r) return go(loggedIn ? "/dashboard" : "/login");
+  if (r.role === "public") {
+    if (loggedIn && p && p.status === "active" && r.page !== "setup") return go("/dashboard");
+    layoutBuilt = false;
+    return mountPage(r, $("#root"), seq);
+  }
+  if (!loggedIn) return go("/login");
+  if (!p || p.status !== "active") {
+    if (r.page !== "pending") return go("/pending");
+    layoutBuilt = false;
+    return mountPage(r, $("#root"), seq);
+  }
+  if (r.page === "pending") return go("/dashboard");
+  if (r.role === "admin" && !isAdmin()) { toast(L("এই পাতা শুধু Super Admin-এর জন্য", "Super Admin only"), "err"); return go("/dashboard"); }
+  if (r.role === "sr" && !isSR()) return go("/dashboard");
+  if (!layoutBuilt || !$("#view")) buildLayout(); else renderNav();
+  const view = $("#view");
+  view.style.animation = "none"; void view.offsetWidth; view.style.animation = "";
+  return mountPage(r, view, seq);
+}
+
+async function mountPage(r, el, seq) {
+  el.innerHTML = `<div class="loading-page"><span class="spinner dark" style="width:30px;height:30px"></span></div>`;
+  try {
+    const mod = await import(`./pages/${r.page}.js`);
+    if (seq !== routeSeq) return;
+    window.scrollTo(0, 0);
+    const res = await mod.default({ el, params: r.params, setTitle, go, qs });
+    if (seq !== routeSeq) { if (typeof res === "function") res(); return; }
+    if (typeof res === "function") cleanup = res;
+  } catch (e) {
+    console.error(e);
+    el.innerHTML = `<div class="card"><div class="notice notice-red">⚠ ${esc(errMsg(e))}</div></div>`;
+  }
+}
+
+// ===== লোকেশন শেয়ার (শুধু SR "কাজ শুরু" করলে, অ্যাপ খোলা থাকা অবস্থায়) =====
+let watchId = null, lastSent = 0;
+export function startDuty() {
+  if (!navigator.geolocation) return toast(L("এই ফোনে GPS নেই", "GPS not available"), "err");
+  if (watchId != null) return;
+  watchId = navigator.geolocation.watchPosition(async (pos) => {
+    $("#track-ind")?.classList.remove("hide");
+    if (Date.now() - lastSent < 3 * 60 * 1000) return;
+    lastSent = Date.now();
+    try {
+      await updateDoc(doc(db, "users", store.user.uid), {
+        lastLocation: { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: Math.round(pos.coords.accuracy), at: serverTimestamp() },
+        onDuty: true,
+      });
+    } catch (e) { console.warn(e); }
+  }, (err) => { toast(L("লোকেশন পাওয়া যায়নি: ", "Location error: ") + err.message, "err"); }, { enableHighAccuracy: true, maximumAge: 60000, timeout: 30000 });
+  localStorage.setItem("be_duty", "1");
+}
+export async function stopDuty() {
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = null; lastSent = 0; localStorage.removeItem("be_duty");
+  $("#track-ind")?.classList.add("hide");
+  try { await updateDoc(doc(db, "users", store.user.uid), { onDuty: false, dutyEndedAt: serverTimestamp() }); } catch {}
+}
+export const onDuty = () => watchId != null;
+
+// ===== চালু =====
+setLang(localStorage.getItem("be_lang") || "bn");
+startSettingsListener();
+subscribe((what) => {
+  if ((what === "settings" || what === "logo") && layoutBuilt) {
+    const s = store.settings;
+    const n = $("#sb-name"); if (n) n.textContent = getLang() === "en" ? s.nameEn : s.nameBn;
+    const lg = $("#sb-logo"); if (lg) lg.innerHTML = logoHTML(40);
+  }
+});
+
+let profileUnsub = null, firstRoute = true;
+onAuthStateChanged(auth, (user) => {
+  store.user = user;
+  if (profileUnsub) { profileUnsub(); profileUnsub = null; }
+  countUnsubs.forEach((u) => u()); countUnsubs = [];
+  if (!user) {
+    store.profile = null; layoutBuilt = false;
+    if (onDuty()) stopDuty();
+    router(); firstRoute = false; return;
+  }
+  profileUnsub = onSnapshot(doc(db, "users", user.uid), (snap) => {
+    const prev = store.profile;
+    store.profile = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+    emit("profile");
+    const statusChanged = !prev || prev.status !== store.profile?.status || prev.role !== store.profile?.role;
+    if (statusChanged || firstRoute) {
+      layoutBuilt = false; firstRoute = false;
+      if (store.profile?.status === "active" && store.profile.role === "sr" && localStorage.getItem("be_duty") === "1") startDuty();
+      if (store.profile && store.profile.status !== "active" && onDuty()) stopDuty();
+      router();
+    }
+  }, (e) => {
+    console.warn("profile", e);
+    store.profile = null; router();
+  });
+});
+window.addEventListener("hashchange", () => router());
+
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
+let deferredPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredPrompt = e; emit("installable"); });
+export const canInstall = () => !!deferredPrompt;
+export async function promptInstall() { if (!deferredPrompt) return; deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; }

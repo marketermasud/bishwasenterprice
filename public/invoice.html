@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b6e4f">
+  <meta name="robots" content="noindex">
+  <title>Invoice</title>
+  <link rel="icon" type="image/png" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/css/fonts.css">
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/invoice.css">
+  <style>
+    body{background:#e9eeeb}
+    .pub-bar{position:sticky;top:0;z-index:10;background:#fff;border-bottom:1px solid var(--line);padding:10px 14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .pub-wrap{max-width:860px;margin:16px auto;padding:0 10px 40px}
+  </style>
+</head>
+<body>
+  <div class="pub-bar no-print">
+    <b id="pub-title" style="flex:1;min-width:140px">…</b>
+    <button class="btn btn-primary btn-sm" id="b-pdf" disabled>⬇ PDF</button>
+    <button class="btn btn-ghost btn-sm" id="b-print" disabled>🖨</button>
+    <button class="lang-switch" id="b-lang">EN</button>
+  </div>
+  <div class="pub-wrap"><div class="inv-scaler" id="scaler"><div class="loading-page"><span class="spinner dark" style="width:30px;height:30px"></span></div></div></div>
+  <script type="module" src="/js/public-invoice.js"></script>
+</body>
+</html>

@@ -1,0 +1,351 @@
+// ডাটাবেসের সব গুরুত্বপূর্ণ কাজ (স্টক, ইনভয়েস, লেজার, কালেকশন) এখানে —
+// প্রতিটি Firestore transaction-এ হয়, তাই একসাথে দুইজন কাজ করলেও হিসাব ভুল হয় না।
+import {
+  auth, db, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, collection, query, where, orderBy, limit,
+  serverTimestamp, runTransaction, writeBatch, Timestamp,
+} from "./firebase.js";
+import { store, isAdmin } from "./store.js";
+import { L, round2, randomId, normalizeBDMobile } from "./utils.js";
+
+const me = () => auth.currentUser?.uid || store.user?.uid;
+const myName = () => store.profile?.name || "";
+
+// ===== নোটিফিকেশন ও অডিট =====
+export async function notify(to, title, body = "", link = "") {
+  try {
+    await addDoc(collection(db, "notifications"), { to, title, body, link, read: false, from: me(), createdAt: serverTimestamp() });
+  } catch (e) { console.warn("notify", e); }
+}
+export async function audit(action, target, details = {}) {
+  try {
+    await addDoc(collection(db, "audit_logs"), { action, target, details, by: me(), byName: myName(), at: serverTimestamp() });
+  } catch (e) { console.warn("audit", e); }
+}
+
+// ===== তালিকা (ক্যাশসহ) =====
+let _areas = null;
+export async function getAreas(force = false) {
+  if (_areas && !force) return _areas;
+  const s = await getDocs(query(collection(db, "areas"), orderBy("name")));
+  _areas = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return _areas;
+}
+export async function getActiveSRs() {
+  const s = await getDocs(query(collection(db, "users"), where("role", "==", "sr"), where("status", "==", "active")));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+}
+export async function getProducts({ activeOnly = true } = {}) {
+  const s = await getDocs(collection(db, "products"));
+  let list = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+  if (activeOnly) list = list.filter((p) => p.active !== false);
+  return list.sort((a, b) => (a.category || "").localeCompare(b.category || "") || (a.name || "").localeCompare(b.name || "") || (a.sortKey || 0) - (b.sortKey || 0));
+}
+export async function getMyCustomers(srId) {
+  const qy = srId ? query(collection(db, "customers"), where("assignedSrId", "==", srId)) : collection(db, "customers");
+  const s = await getDocs(qy);
+  return s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.shopName || "").localeCompare(b.shopName || ""));
+}
+export const available = (p) => Math.max(0, (Number(p.stock) || 0) - (Number(p.reserved) || 0));
+export const priceFor = (p, ctype) => Number(ctype === "dealer" ? (p.dealerPrice ?? p.retailPrice) : ctype === "walkin" ? (p.walkinPrice ?? p.retailPrice) : p.retailPrice) || 0;
+
+// ===== কাস্টমার তৈরি (একই মোবাইলে দুইবার নয়) =====
+export async function createCustomer(data) {
+  const mobile = normalizeBDMobile(data.mobile);
+  if (!mobile) throw new Error(L("সঠিক মোবাইল নম্বর দিন (০১XXXXXXXXX)", "Enter a valid mobile (01XXXXXXXXX)"));
+  const phoneRef = doc(db, "customer_phones", mobile);
+  const existing = await getDoc(phoneRef);
+  if (existing.exists()) throw new Error(L("এই মোবাইল নম্বরে আগেই একটি কাস্টমার আছে", "A customer with this mobile already exists") + (existing.data().srName ? ` (SR: ${existing.data().srName})` : ""));
+  const ref = doc(collection(db, "customers"));
+  const opening = round2(data.openingBalance || 0);
+  const b = writeBatch(db);
+  b.set(phoneRef, { customerId: ref.id, srId: data.assignedSrId, srName: data.assignedSrName || "", createdAt: serverTimestamp() });
+  b.set(ref, {
+    shopName: data.shopName.trim(), ownerName: (data.ownerName || "").trim(), mobile,
+    whatsapp: data.whatsapp ? normalizeBDMobile(data.whatsapp) : null,
+    address: (data.address || "").trim(), areaId: data.areaId || "", areaName: data.areaName || "",
+    assignedSrId: data.assignedSrId, assignedSrName: data.assignedSrName || "",
+    type: data.type || "retailer", creditLimit: round2(data.creditLimit || 0),
+    openingBalance: opening, balance: opening, totalSales: 0, totalPaid: 0,
+    notes: (data.notes || "").trim(), status: "active",
+    lat: data.lat ?? null, lng: data.lng ?? null,
+    createdBy: me(), createdAt: serverTimestamp(),
+  });
+  await b.commit();
+  return ref.id;
+}
+
+// ===== অর্ডার =====
+/** অর্ডারের id ক্লায়েন্টে তৈরি — দুইবার চাপলেও একটাই অর্ডার হয় (idempotent) */
+export function newOrderId() { return "ORD-" + Date.now().toString(36).toUpperCase() + "-" + randomId(5); }
+
+export function calcTotals(items, discount = 0, delivery = 0, vatMode = false, vatRate = 15) {
+  const subtotal = round2(items.reduce((s, it) => s + round2(it.qty * it.price), 0));
+  const disc = round2(Math.min(discount || 0, subtotal));
+  const taxable = round2(subtotal - disc);
+  const vat = vatMode ? round2(taxable * (Number(vatRate) || 0) / 100) : 0;
+  const total = round2(taxable + vat + round2(delivery || 0));
+  return { subtotal, discount: disc, delivery: round2(delivery || 0), vat, total };
+}
+
+export async function approveOrder(orderId) {
+  const res = await runTransaction(db, async (tx) => {
+    const oRef = doc(db, "orders", orderId);
+    const o = await tx.get(oRef);
+    if (!o.exists()) throw new Error(L("অর্ডার পাওয়া যায়নি", "Order not found"));
+    const od = o.data();
+    if (od.status !== "pending") throw new Error(L("এই অর্ডার আর অপেক্ষমাণ নেই", "Order is no longer pending"));
+    const pSnaps = await Promise.all(od.items.map((it) => tx.get(doc(db, "products", it.productId))));
+    const need = {};
+    od.items.forEach((it) => { need[it.productId] = (need[it.productId] || 0) + Number(it.qty); });
+    for (const ps of pSnaps) {
+      if (!ps.exists()) throw new Error(L("একটি প্রোডাক্ট মুছে গেছে", "A product no longer exists"));
+    }
+    const seen = new Set();
+    for (const ps of pSnaps) {
+      if (seen.has(ps.id)) continue; seen.add(ps.id);
+      const p = ps.data(); const avail = (p.stock || 0) - (p.reserved || 0);
+      if (avail < need[ps.id]) throw new Error(L(`স্টক কম: ${p.name} ${p.size || ""} — আছে ${avail}, লাগবে ${need[ps.id]}`, `Low stock: ${p.name} — have ${avail}, need ${need[ps.id]}`));
+      tx.update(ps.ref, { reserved: round2((p.reserved || 0) + need[ps.id]), updatedAt: serverTimestamp() });
+    }
+    tx.update(oRef, { status: "approved", approvedBy: me(), approvedByName: myName(), approvedAt: serverTimestamp() });
+    return od;
+  });
+  notify(res.srId, L("অর্ডার অনুমোদিত", "Order approved"), `${res.customerName} — ${orderId}`, `#/orders/${orderId}`);
+  audit("order.approve", orderId);
+}
+
+export async function rejectOrder(orderId, reason) {
+  const o = await getDoc(doc(db, "orders", orderId));
+  if (!o.exists() || o.data().status !== "pending") throw new Error(L("এই অর্ডার আর অপেক্ষমাণ নেই", "Order is no longer pending"));
+  await updateDoc(doc(db, "orders", orderId), { status: "rejected", rejectReason: reason || "", rejectedBy: me(), rejectedAt: serverTimestamp() });
+  notify(o.data().srId, L("অর্ডার বাতিল হয়েছে", "Order rejected"), `${o.data().customerName}: ${reason || ""}`, `#/orders/${orderId}`);
+  audit("order.reject", orderId, { reason });
+}
+
+export async function cancelApprovedOrder(orderId, reason) {
+  const od = await runTransaction(db, async (tx) => {
+    const oRef = doc(db, "orders", orderId);
+    const o = await tx.get(oRef); const od = o.data();
+    if (od.status !== "approved") throw new Error(L("শুধু অনুমোদিত (ইনভয়েস হয়নি) অর্ডার বাতিল করা যায়", "Only approved, un-invoiced orders can be cancelled"));
+    const need = {}; od.items.forEach((it) => { need[it.productId] = (need[it.productId] || 0) + Number(it.qty); });
+    const ids = Object.keys(need);
+    const ps = await Promise.all(ids.map((id) => tx.get(doc(db, "products", id))));
+    ps.forEach((p) => { if (p.exists()) tx.update(p.ref, { reserved: Math.max(0, round2((p.data().reserved || 0) - need[p.id])) }); });
+    tx.update(oRef, { status: "cancelled", cancelReason: reason || "", cancelledBy: me(), cancelledAt: serverTimestamp() });
+    return od;
+  });
+  notify(od.srId, L("অর্ডার বাতিল", "Order cancelled"), `${od.customerName}: ${reason || ""}`, `#/orders/${orderId}`);
+  audit("order.cancel", orderId, { reason });
+}
+
+/** অর্ডার থেকে ইনভয়েস: স্টক কমে, লেজারে ওঠে, কাস্টমারের বকেয়া বাড়ে, পাবলিক লিংক তৈরি হয়।
+ *  opts = { discount, delivery, paidNow, payMethod, payRef } — অ্যাডমিন চাইলে বদলাতে পারেন */
+export async function invoiceOrder(orderId, opts = {}) {
+  const s = store.settings;
+  const result = await runTransaction(db, async (tx) => {
+    const oRef = doc(db, "orders", orderId);
+    const o = await tx.get(oRef);
+    if (!o.exists()) throw new Error(L("অর্ডার পাওয়া যায়নি", "Order not found"));
+    const od = o.data();
+    if (!["pending", "approved"].includes(od.status)) throw new Error(L("এই অর্ডারের ইনভয়েস আগেই হয়েছে বা বাতিল", "Already invoiced or cancelled"));
+    const wasReserved = od.status === "approved";
+    const cRef = doc(db, "customers", od.customerId);
+    const counterRef = doc(db, "counters", "invoice");
+    const need = {}; od.items.forEach((it) => { need[it.productId] = (need[it.productId] || 0) + Number(it.qty); });
+    const ids = Object.keys(need);
+    const [c, counter, ...ps] = await Promise.all([tx.get(cRef), tx.get(counterRef), ...ids.map((id) => tx.get(doc(db, "products", id)))]);
+    if (!c.exists()) throw new Error(L("কাস্টমার পাওয়া যায়নি", "Customer not found"));
+    const cd = c.data();
+    for (const p of ps) {
+      if (!p.exists()) throw new Error(L("একটি প্রোডাক্ট মুছে গেছে", "A product no longer exists"));
+      const pd = p.data();
+      const avail = wasReserved ? (pd.stock || 0) : (pd.stock || 0) - (pd.reserved || 0);
+      if (avail < need[p.id]) throw new Error(L(`স্টক কম: ${pd.name} ${pd.size || ""} — আছে ${avail}`, `Low stock: ${pd.name} — have ${avail}`));
+    }
+    const discount = opts.discount != null ? Number(opts.discount) : (od.discount || 0);
+    const delivery = opts.delivery != null ? Number(opts.delivery) : (od.delivery || 0);
+    const t = calcTotals(od.items, discount, delivery, !!s.vatMode, s.vatRate);
+    const paidNow = Math.min(round2(opts.paidNow || 0), t.total);
+    const seq = (counter.exists() ? counter.data().seq || 0 : 0) + 1;
+    const year = new Date().getFullYear();
+    const no = `${(s.invoicePrefix || "BE").replace(/[^A-Za-z0-9]/g, "") || "BE"}-${year}-${String(seq).padStart(5, "0")}`;
+    const token = randomId(24);
+    const prevDue = round2(cd.balance || 0);
+    const dueAfterInvoice = round2(prevDue + t.total);
+    const dueAfter = round2(dueAfterInvoice - paidNow);
+    const biz = {
+      nameBn: s.nameBn, nameEn: s.nameEn, tagline: s.tagline, address: s.address, phone: s.phone, phone2: s.phone2,
+      email: s.email, website: s.website, bin: s.bin, vatMode: !!s.vatMode, vatRate: s.vatRate, invoiceFooter: s.invoiceFooter, paymentInfo: s.paymentInfo,
+    };
+    const customerSnap = { shopName: cd.shopName, ownerName: cd.ownerName || "", mobile: cd.mobile, address: cd.address || "", areaName: cd.areaName || "", bin: cd.bin || "" };
+    const inv = {
+      no, seq, orderId, customerId: od.customerId, customer: customerSnap, srId: od.srId, srName: od.srName,
+      items: od.items, ...t, paidNow, payMethod: paidNow ? (opts.payMethod || "cash") : null,
+      prevDue, dueAfter, token, biz, status: "issued",
+      createdBy: me(), createdByName: myName(), createdAt: serverTimestamp(), shareCount: 0,
+    };
+    // স্টক
+    ps.forEach((p) => {
+      const pd = p.data();
+      const upd = { stock: round2((pd.stock || 0) - need[p.id]), updatedAt: serverTimestamp() };
+      if (wasReserved) upd.reserved = Math.max(0, round2((pd.reserved || 0) - need[p.id]));
+      tx.update(p.ref, upd);
+    });
+    const invRef = doc(db, "invoices", no);
+    tx.set(invRef, inv);
+    tx.set(doc(db, "public_invoices", token), { ...inv, srId: null, createdBy: null, invoiceId: no });
+    tx.set(counterRef, { seq, updatedAt: serverTimestamp() }, { merge: true });
+    // লেজার
+    tx.set(doc(collection(db, "ledger")), {
+      customerId: od.customerId, srId: od.srId, type: "invoice", ref: no, debit: t.total, credit: 0,
+      balanceAfter: dueAfterInvoice, note: "", by: me(), at: serverTimestamp(),
+    });
+    let payId = null;
+    if (paidNow > 0) {
+      payId = "PAY-" + no;
+      tx.set(doc(db, "payments", payId), {
+        customerId: od.customerId, customerName: cd.shopName, srId: od.srId, srName: od.srName,
+        amount: paidNow, method: opts.payMethod || "cash", ref: opts.payRef || "", note: L("ইনভয়েসের সময় জমা", "Paid at invoice"),
+        invoiceNo: no, status: "verified", receivedBy: "admin", receivedByUid: me(), receivedByName: myName(),
+        createdBy: me(), createdAt: serverTimestamp(), verifiedBy: me(), verifiedAt: serverTimestamp(),
+      });
+      tx.set(doc(collection(db, "ledger")), {
+        customerId: od.customerId, srId: od.srId, type: "payment", ref: payId, debit: 0, credit: paidNow,
+        balanceAfter: dueAfter, note: opts.payMethod || "cash", by: me(), at: serverTimestamp(),
+      });
+    }
+    tx.update(cRef, {
+      balance: dueAfter, totalSales: round2((cd.totalSales || 0) + t.total), totalPaid: round2((cd.totalPaid || 0) + paidNow),
+      lastInvoiceAt: serverTimestamp(),
+    });
+    tx.update(oRef, {
+      status: "dispatched", invoiceNo: no, discount: t.discount, delivery: t.delivery, subtotal: t.subtotal, vat: t.vat, total: t.total,
+      dispatchedBy: me(), dispatchedAt: serverTimestamp(), ...(wasReserved ? {} : { approvedBy: me(), approvedAt: serverTimestamp() }),
+    });
+    return { no, srId: od.srId, customerName: cd.shopName, total: t.total };
+  });
+  notify(result.srId, L("ইনভয়েস তৈরি হয়েছে", "Invoice created"), `${result.no} — ${result.customerName}`, `#/invoices/${result.no}`);
+  audit("invoice.create", result.no, { orderId, total: result.total });
+  return result.no;
+}
+
+// ===== কালেকশন =====
+export async function submitPayment(p) {
+  const id = p.id || ("PAY-" + Date.now().toString(36).toUpperCase() + "-" + randomId(5));
+  const admin = isAdmin();
+  const data = {
+    customerId: p.customerId, customerName: p.customerName, srId: p.srId, srName: p.srName,
+    amount: round2(p.amount), method: p.method, ref: p.ref || "", note: p.note || "",
+    chequeNo: p.chequeNo || "", chequeBank: p.chequeBank || "", chequeDate: p.chequeDate || "",
+    status: "pending", receivedBy: admin ? "admin" : "sr", receivedByUid: me(), receivedByName: myName(),
+    createdBy: me(), createdAt: serverTimestamp(),
+  };
+  if (admin) {
+    await setDoc(doc(db, "payments", id), data);
+    await verifyPayment(id);
+  } else {
+    await setDoc(doc(db, "payments", id), data);
+    notify("admin", L("নতুন কালেকশন যাচাইয়ের অপেক্ষায়", "New collection to verify"), `${p.customerName} — ৳${data.amount} (${myName()})`, "#/payments");
+  }
+  return id;
+}
+
+export async function verifyPayment(payId) {
+  const r = await runTransaction(db, async (tx) => {
+    const pRef = doc(db, "payments", payId);
+    const p = await tx.get(pRef);
+    if (!p.exists()) throw new Error("not found");
+    const pd = p.data();
+    if (pd.status !== "pending") throw new Error(L("এই কালেকশন আগেই যাচাই/বাতিল হয়েছে", "Already processed"));
+    const cRef = doc(db, "customers", pd.customerId);
+    const srRef = doc(db, "users", pd.srId);
+    const [c, sr] = await Promise.all([tx.get(cRef), pd.receivedBy === "sr" ? tx.get(srRef) : Promise.resolve(null)]);
+    const cd = c.data();
+    const newBal = round2((cd.balance || 0) - pd.amount);
+    tx.update(cRef, { balance: newBal, totalPaid: round2((cd.totalPaid || 0) + pd.amount), lastPaymentAt: serverTimestamp() });
+    tx.set(doc(collection(db, "ledger")), {
+      customerId: pd.customerId, srId: pd.srId, type: "payment", ref: payId, debit: 0, credit: pd.amount,
+      balanceAfter: newBal, note: pd.method, by: me(), at: serverTimestamp(),
+    });
+    // SR নিজে হাতে নগদ নিলে তার "হাতে নগদ" বাড়ে, কোম্পানিতে জমা দিলে কমে
+    if (sr && sr.exists() && pd.method === "cash") {
+      tx.update(srRef, { cashInHand: round2((sr.data().cashInHand || 0) + pd.amount) });
+    }
+    tx.update(pRef, { status: "verified", verifiedBy: me(), verifiedByName: myName(), verifiedAt: serverTimestamp(), balanceAfter: newBal });
+    return { ...pd, newBal, mobile: cd.mobile, whatsapp: cd.whatsapp };
+  });
+  if (r.receivedBy === "sr") notify(r.srId, L("কালেকশন যাচাই হয়েছে", "Collection verified"), `${r.customerName} — ৳${r.amount}`, "#/payments");
+  audit("payment.verify", payId, { amount: r.amount });
+  return r;
+}
+
+export async function rejectPayment(payId, reason) {
+  const p = await getDoc(doc(db, "payments", payId));
+  if (!p.exists() || p.data().status !== "pending") throw new Error(L("এই কালেকশন আর অপেক্ষমাণ নেই", "Not pending"));
+  await updateDoc(doc(db, "payments", payId), { status: "rejected", rejectReason: reason || "", verifiedBy: me(), verifiedAt: serverTimestamp() });
+  notify(p.data().srId, L("কালেকশন বাতিল", "Collection rejected"), `${p.data().customerName}: ${reason || ""}`, "#/payments");
+  audit("payment.reject", payId, { reason });
+}
+
+// ===== SR-এর ক্যাশ জমা =====
+export async function recordDeposit(srId, amount, method, note) {
+  amount = round2(amount);
+  await runTransaction(db, async (tx) => {
+    const uRef = doc(db, "users", srId);
+    const u = await tx.get(uRef);
+    const cih = u.data().cashInHand || 0;
+    if (amount <= 0) throw new Error(L("টাকার পরিমাণ দিন", "Enter amount"));
+    if (amount > cih + 0.001) throw new Error(L(`SR-এর হাতে আছে মাত্র ৳${cih}`, `SR holds only ৳${cih}`));
+    tx.update(uRef, { cashInHand: round2(cih - amount) });
+    tx.set(doc(collection(db, "deposits")), { srId, srName: u.data().name, amount, method: method || "cash", note: note || "", by: me(), byName: myName(), at: serverTimestamp() });
+  });
+  notify(srId, L("ক্যাশ জমা গ্রহণ করা হয়েছে", "Cash deposit received"), `৳${amount}`, "#/profile");
+  audit("deposit.record", srId, { amount });
+}
+
+// ===== স্টক সমন্বয় =====
+export async function adjustStock(productId, delta, reason) {
+  delta = round2(delta);
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, "products", productId);
+    const p = await tx.get(ref); const pd = p.data();
+    const ns = round2((pd.stock || 0) + delta);
+    if (ns < 0) throw new Error(L("স্টক মাইনাস হতে পারবে না", "Stock cannot go negative"));
+    if (ns < (pd.reserved || 0)) throw new Error(L(`অনুমোদিত অর্ডারের জন্য ${pd.reserved} রিজার্ভ আছে`, `${pd.reserved} is reserved for approved orders`));
+    tx.update(ref, { stock: ns, updatedAt: serverTimestamp() });
+    tx.set(doc(collection(db, "stock_moves")), { productId, productName: `${pd.name} ${pd.size || ""}`.trim(), delta, stockAfter: ns, reason: reason || "", by: me(), byName: myName(), at: serverTimestamp() });
+  });
+  audit("stock.adjust", productId, { delta, reason });
+}
+
+// ===== কাস্টমার ব্যালান্স সমন্বয় (রিটার্ন/ছাড়/ভুল সংশোধন) — মুছে নয়, এন্ট্রি দিয়ে =====
+export async function adjustCustomer(customerId, amount, kind, note) {
+  // kind: "debit" (বকেয়া বাড়ে) | "credit" (বকেয়া কমে: রিটার্ন, ছাড়)
+  amount = round2(Math.abs(amount));
+  await runTransaction(db, async (tx) => {
+    const cRef = doc(db, "customers", customerId);
+    const c = await tx.get(cRef); const cd = c.data();
+    const nb = round2((cd.balance || 0) + (kind === "debit" ? amount : -amount));
+    tx.update(cRef, { balance: nb });
+    tx.set(doc(collection(db, "ledger")), {
+      customerId, srId: cd.assignedSrId, type: kind === "debit" ? "debit_note" : "credit_note", ref: "ADJ-" + randomId(6),
+      debit: kind === "debit" ? amount : 0, credit: kind === "debit" ? 0 : amount, balanceAfter: nb, note: note || "", by: me(), at: serverTimestamp(),
+    });
+  });
+  audit("customer.adjust", customerId, { amount, kind, note });
+}
+
+export async function logInvoiceShare(invoiceNo, toNumber) {
+  try {
+    const ref = doc(db, "invoices", invoiceNo);
+    const s = await getDoc(ref);
+    await updateDoc(ref, { shareCount: (s.data()?.shareCount || 0) + 1, lastSharedTo: toNumber, lastSharedAt: serverTimestamp(), lastSharedBy: me() });
+  } catch (e) { console.warn(e); }
+}
+
+export function appBaseUrl() {
+  const u = (store.settings.appUrl || "").trim().replace(/\/+$/, "");
+  return u || location.origin;
+}
+export const publicInvoiceUrl = (token) => `${appBaseUrl()}/invoice.html?t=${token}`;
+export { Timestamp };

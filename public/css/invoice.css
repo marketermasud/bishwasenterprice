@@ -1,0 +1,72 @@
+/* ===== A4 ইনভয়েস — ২১০×২৯৭ মিমি, কোনো পাশ কাটবে না ===== */
+.inv-scaler{width:100%;overflow:hidden;position:relative}
+.inv-scaler>.inv-sheet{transform-origin:top left}
+.inv-sheet{
+  --ib:#0b6e4f; --ib2:#e0a12e; --iink:#16231e; --imut:#66756f; --iline:#dfe6e2;
+  width:210mm; min-height:297mm; background:#fff; color:var(--iink);
+  font-family:"Hind Siliguri","Noto Sans Bengali",system-ui,sans-serif; font-size:10.5pt; line-height:1.45;
+  padding:0; position:relative; box-shadow:0 10px 40px rgba(0,0,0,.12); margin:0 auto; display:flex; flex-direction:column;
+}
+.inv-sheet *{box-sizing:border-box}
+.inv-sheet.pdf-mode{box-shadow:none;min-height:0}
+.inv-top{height:7mm;background:linear-gradient(90deg,var(--ib) 0 72%,var(--ib2) 72% 100%)}
+.inv-pad{padding:9mm 12mm 0 12mm;flex:1;display:flex;flex-direction:column}
+.inv-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8mm}
+.inv-biz{display:flex;gap:4mm;align-items:flex-start;min-width:0;flex:1}
+.inv-logo{width:20mm;height:20mm;border-radius:5mm;object-fit:contain;flex:none}
+.inv-logo-mark{width:20mm;height:20mm;border-radius:5mm;background:linear-gradient(135deg,#e0a12e,#f3c46a);color:#3a2706;display:grid;place-items:center;font-weight:700;font-size:20pt;flex:none}
+.inv-bn{font-size:17pt;font-weight:700;line-height:1.15;color:var(--ib)}
+.inv-en{font-size:8.5pt;letter-spacing:.18em;font-weight:700;color:var(--iink);margin-top:1mm}
+.inv-tag{font-size:8.5pt;color:var(--imut);margin-top:1mm}
+.inv-contact{font-size:8.5pt;color:var(--iink);margin-top:1.5mm;line-height:1.5}
+.inv-title{text-align:right;flex:none}
+.inv-title .t1{font-size:22pt;font-weight:700;letter-spacing:.06em;color:var(--ib);line-height:1}
+.inv-title .t2{font-size:9pt;color:var(--imut);margin-top:1mm}
+.inv-meta{margin-top:3mm;border:1px solid var(--iline);border-radius:3mm;overflow:hidden;font-size:9pt;min-width:58mm}
+.inv-meta div{display:flex;justify-content:space-between;gap:4mm;padding:1.2mm 3mm}
+.inv-meta div:nth-child(odd){background:#f5f8f6}
+.inv-meta b{font-weight:700}
+.inv-parties{display:grid;grid-template-columns:1.25fr 1fr;gap:5mm;margin-top:7mm}
+.inv-box{border:1px solid var(--iline);border-radius:3mm;padding:3mm 4mm;min-width:0}
+.inv-box h4{margin:0 0 1.5mm;font-size:8pt;letter-spacing:.12em;text-transform:uppercase;color:var(--ib);font-weight:700}
+.inv-box .big{font-size:12pt;font-weight:700;line-height:1.25}
+.inv-box .ln{font-size:9.5pt;word-break:break-word}
+.inv-items{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;margin-top:6mm;font-size:9.5pt}
+.inv-items col.c-sl{width:7%}.inv-items col.c-desc{width:41%}.inv-items col.c-qty{width:14%}.inv-items col.c-rate{width:13%}.inv-items col.c-disc{width:10%}.inv-items col.c-amt{width:15%}
+.inv-items thead{display:table-header-group}
+.inv-items th{background:var(--ib);color:#fff;font-weight:600;font-size:8.5pt;padding:2.4mm 2mm;text-align:left}
+.inv-items th:first-child{border-radius:2mm 0 0 2mm}.inv-items th:last-child{border-radius:0 2mm 2mm 0}
+.inv-items td{padding:2.2mm 2mm;border-bottom:1px solid var(--iline);vertical-align:top;overflow-wrap:anywhere;word-break:break-word}
+.inv-items tr{page-break-inside:avoid;break-inside:avoid}
+.inv-items tbody tr:nth-child(even) td{background:#f8faf9}
+.inv-items .r{text-align:right;font-variant-numeric:tabular-nums}
+.inv-items .c{text-align:center}
+.inv-items .d1{font-weight:600}
+.inv-items .d2{font-size:8.3pt;color:var(--imut)}
+.inv-bottom{display:grid;grid-template-columns:1fr 72mm;gap:6mm;margin-top:5mm;page-break-inside:avoid;break-inside:avoid}
+.inv-words{background:#f5f8f6;border-left:1.2mm solid var(--ib2);border-radius:2mm;padding:2.5mm 3.5mm;font-size:9.5pt}
+.inv-words .lb{font-size:8pt;color:var(--imut);text-transform:uppercase;letter-spacing:.1em}
+.inv-pay{margin-top:3mm;font-size:8.8pt;color:var(--iink);white-space:pre-line}
+.inv-tot{border:1px solid var(--iline);border-radius:3mm;overflow:hidden;font-size:9.5pt}
+.inv-tot div{display:flex;justify-content:space-between;padding:1.6mm 3.5mm;font-variant-numeric:tabular-nums}
+.inv-tot .gt{background:var(--ib);color:#fff;font-size:12pt;font-weight:700;padding:2.6mm 3.5mm}
+.inv-tot .due{background:#fdf3e1;color:#7a4f0d;font-weight:700}
+.inv-tot .sep{border-top:1px dashed var(--iline)}
+.inv-sign{display:grid;grid-template-columns:1fr 1fr;gap:20mm;margin-top:14mm;page-break-inside:avoid;break-inside:avoid}
+.inv-sign div{border-top:1px solid #9aa8a2;padding-top:1.5mm;text-align:center;font-size:8.8pt;color:var(--imut)}
+.inv-foot{margin-top:auto;padding:6mm 12mm 7mm;display:flex;align-items:center;gap:5mm;border-top:1px solid var(--iline);margin-top:8mm;page-break-inside:avoid;break-inside:avoid}
+.inv-foot .qr{width:21mm;height:21mm;flex:none}
+.inv-foot .qr img,.inv-foot .qr canvas{width:100%!important;height:100%!important}
+.inv-foot .note{flex:1;font-size:8.5pt;color:var(--imut)}
+.inv-foot .note b{color:var(--iink)}
+.inv-stamp{position:absolute;right:16mm;top:84mm;transform:rotate(-14deg);border:1mm solid rgba(22,128,79,.55);color:rgba(22,128,79,.6);font-weight:700;font-size:14pt;padding:1mm 4mm;border-radius:2mm;letter-spacing:.1em;pointer-events:none}
+.inv-vat{font-size:8pt;color:var(--imut);text-align:right}
+@media print{
+  @page{size:A4;margin:0}
+  html,body{background:#fff!important}
+  body *{visibility:hidden}
+  .inv-print-root,.inv-print-root *{visibility:visible}
+  .inv-print-root{position:absolute;left:0;top:0}
+  .inv-sheet{box-shadow:none;transform:none!important;min-height:297mm}
+  .inv-scaler{overflow:visible;height:auto!important}
+}
