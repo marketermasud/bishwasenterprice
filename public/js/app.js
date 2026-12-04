@@ -250,11 +250,14 @@ export function startDuty() {
       });
     } catch (e) { console.warn(e); }
   }, (err) => { toast(L("লোকেশন পাওয়া যায়নি: ", "Location error: ") + err.message, "err"); }, { enableHighAccuracy: true, maximumAge: 60000, timeout: 30000 });
-  localStorage.setItem("be_duty", "1");
+  localStorage.removeItem("be_duty_paused");
 }
-export async function stopDuty() {
+// pause=true হলে SR নিজে "আজকের মতো বন্ধ" করেছে — পরের অ্যাপ-ওপেনে আবার চালু হবে না যতক্ষণ না আবার চালু করে।
+// লগআউট/স্থগিতের সময় pause ছাড়া শুধু watch বন্ধ হয়।
+export async function stopDuty(pause = false) {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
-  watchId = null; lastSent = 0; localStorage.removeItem("be_duty");
+  watchId = null; lastSent = 0;
+  if (pause) localStorage.setItem("be_duty_paused", "1");
   $("#track-ind")?.classList.add("hide");
   try { await updateDoc(doc(db, "users", store.user.uid), { onDuty: false, dutyEndedAt: serverTimestamp() }); } catch {}
 }
@@ -327,7 +330,9 @@ onAuthStateChanged(auth, (user) => {
     const statusChanged = !prev || prev.status !== prof?.status || prev.role !== prof?.role;
     if (statusChanged || firstRoute) {
       layoutBuilt = false; firstRoute = false;
-      if (prof?.status === "active" && prof.role === "sr" && localStorage.getItem("be_duty") === "1") startDuty();
+      // সক্রিয় SR অ্যাপ খুললে কাজের লোকেশন নিজে থেকে চালু হয় (ব্যাজে "কাজ চলছে" দেখা যায়; রেজিস্ট্রেশনে সম্মতি নেওয়া আছে)।
+      // SR চাইলে প্রোফাইল থেকে সাময়িক বন্ধ করতে পারে ("আজকের মতো বন্ধ") — পরে অ্যাপ খুললে আবার চালু হবে।
+      if (prof?.status === "active" && prof.role === "sr" && localStorage.getItem("be_duty_paused") !== "1") startDuty();
       if (prof && prof.status !== "active" && onDuty()) stopDuty();
       router();
     }

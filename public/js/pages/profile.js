@@ -41,7 +41,8 @@ export default function render({ el, setTitle, go }) {
           <div class="row mt" style="justify-content:center"><label class="btn btn-ghost btn-sm" for="ph">📷 ${L("ছবি বদল", "Change photo")}</label><input type="file" id="ph" accept="image/*" hidden></div>
           <div class="divider"></div>
           <div class="grid" style="gap:8px">
-            ${!admin ? `<button class="btn ${onDuty() ? "btn-ghost" : "btn-primary"}" id="duty">${onDuty() ? "⏹ " + L("কাজ শেষ (লোকেশন বন্ধ)", "End duty") : "▶ " + L("কাজ শুরু (লোকেশন চালু)", "Start duty")}</button>` : ""}
+            ${!admin ? `<button class="btn ${onDuty() ? "btn-ghost" : "btn-primary"}" id="duty">${onDuty() ? "⏸ " + L("আজকের মতো লোকেশন বন্ধ", "Pause location today") : "▶ " + L("লোকেশন আবার চালু করুন", "Resume location")}</button>
+            <p class="tiny muted" style="margin:-2px 0 2px">${L("কাজের সময় অ্যাপ খুললে লোকেশন নিজে থেকে চালু হয় (উপরে “কাজ চলছে” দেখাবে)। শুধু অফিস দেখতে পায়।", "Location turns on automatically while the app is open during work (shown as “On duty”). Only the office can see it.")}</p>` : ""}
             <button class="btn btn-ghost" id="lang">🌐 ${getLang() === "bn" ? "Switch to English" : "বাংলায় দেখুন"}</button>
             <button class="btn btn-ghost ${canInstall() ? "" : "hide"}" id="install">📲 ${L("ফোনে অ্যাপ হিসেবে ইনস্টল করুন", "Install as app")}</button>
             <button class="btn btn-ghost" id="pw">🔑 ${L("পাসওয়ার্ড রিসেট ইমেইল", "Password reset email")}</button>
@@ -87,7 +88,7 @@ export default function render({ el, setTitle, go }) {
       });
     };
     $("#ph", el).onchange = async (e) => { try { const photo = await compressImage(e.target.files[0], { size: 192, maxKB: 40 }); await updateDoc(doc(db, "users", store.user.uid), { photo }); toast(L("ছবি আপডেট হয়েছে", "Photo updated")); } catch (er) { toast(errMsg(er), "err"); } };
-    const d = $("#duty", el); if (d) d.onclick = async () => { if (onDuty()) await stopDuty(); else startDuty(); setTimeout(paint, 400); };
+    const d = $("#duty", el); if (d) d.onclick = async () => { if (onDuty()) await stopDuty(true); else startDuty(); setTimeout(paint, 400); };
     $("#lang", el).onclick = () => { setLang(getLang() === "bn" ? "en" : "bn"); location.reload(); };
     $("#install", el).onclick = promptInstall;
     $("#pw", el).onclick = async () => { try { await sendPasswordResetEmail(auth, store.profile.email); toast(L("ইমেইলে লিংক পাঠানো হয়েছে", "Reset link sent")); } catch (er) { toast(errMsg(er), "err"); } };

@@ -1,6 +1,6 @@
 // সার্ভিস ওয়ার্কার: অ্যাপের ফাইল ফোনে রেখে দেয় যাতে দুর্বল নেটেও দ্রুত খোলে।
 // টাকা-পয়সার কোনো ডাটা এখানে ক্যাশ হয় না — সেগুলো সবসময় Firebase সার্ভার নিশ্চিত করে।
-const VERSION = "be-v1.0.2";
+const VERSION = "be-v1.0.3";
 const SHELL = [
   "/", "/index.html", "/invoice.html", "/manifest.json",
   "/css/fonts.css", "/css/app.css", "/css/invoice.css",
