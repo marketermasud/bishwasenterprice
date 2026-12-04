@@ -110,6 +110,9 @@ export default async function render({ el, setTitle, go, qs }) {
     const m = openModal({
       title: L("অর্ডার পর্যালোচনা", "Review order"), size: "md",
       body: `<div class="small muted mb">🏪 ${esc(customer.shopName)} · ${esc(customer.mobile)}</div>
+        ${admin ? (customer.assignedSrId
+          ? `<div class="notice mb">🧑‍💼 SR: <b>${esc(customer.assignedSrName || "")}</b> — ${L("এই ইনভয়েস/অর্ডার এই SR-এর অ্যাকাউন্টে যাবে। অন্য SR-এর নামে করতে চাইলে কাস্টমারের পেজ থেকে SR বদল করুন।", "This invoice/order will go to this SR's account. To use another SR, transfer the customer first.")}</div>`
+          : `<div class="notice notice-red mb">⚠ ${L("এই কাস্টমারের কোনো SR সেট করা নেই — আগে কাস্টমারের পেজ থেকে SR দিন।", "This customer has no SR assigned — assign one first.")}</div>`) : ""}
         <div class="list mb">${its.map((it) => `<div class="li"><div class="li-main"><div class="li-t">${esc(it.name)} ${esc(it.size)}</div><div class="li-s">${qtyFmt(it.qty)} ${unitName(it.unit)} × ${money(it.price)}</div></div><b>${money(it.qty * it.price)}</b></div>`).join("")}</div>
         <div class="grid g2">
           <div class="field"><label>${L("ছাড় (৳)", "Discount (৳)")}</label><input class="input" id="r-disc" type="number" min="0" step="0.01" value="0"><div class="hint">${admin ? "" : L(`সর্বোচ্চ ${num(maxPct)}%`, `Max ${maxPct}%`)}</div></div>
@@ -139,6 +142,7 @@ export default async function render({ el, setTitle, go, qs }) {
 
     const build = () => {
       const t = recalc();
+      if (!customer.assignedSrId) { toast(L("এই কাস্টমারের SR সেট করা নেই", "Customer has no SR assigned"), "err"); return null; }
       if (!admin && t.discount > t.subtotal * maxPct / 100 + 0.001) { toast(L(`ছাড় সর্বোচ্চ ${maxPct}% দিতে পারবেন`, `Max discount ${maxPct}%`), "err"); return null; }
       return {
         srId: customer.assignedSrId, srName: customer.assignedSrName,
