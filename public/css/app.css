@@ -274,3 +274,10 @@ table.tbl{width:100%;border-collapse:collapse;font-size:.92rem}
 .rb-dash{color:var(--muted)}
 .period-note{margin-top:2px}
 .kpi-sec-ttl{font-size:.8rem;font-weight:700;letter-spacing:.02em;color:var(--muted);text-transform:none;margin:2px 0 8px}
+
+/* ===== কাস্টমার অর্ডার পেজ ===== */
+.order-bar{position:sticky;bottom:12px;z-index:5;display:flex;align-items:center;gap:12px;background:#fff;border:1px solid var(--line);box-shadow:0 6px 24px rgba(0,0,0,.12);border-radius:14px;padding:12px 14px;margin-top:14px}
+.qty-step{display:flex;align-items:center;gap:6px;flex:none}
+.qty-step .qbtn{width:34px;height:34px;border:1px solid var(--line);background:var(--line-2);border-radius:9px;font-size:1.1rem;font-weight:700;color:var(--ink);cursor:pointer;display:grid;place-items:center}
+.qty-step .qbtn:disabled{opacity:.4;cursor:not-allowed}
+.qty-step .qinp{width:58px;height:34px;text-align:center;border:1px solid var(--line);border-radius:9px;font:inherit;font-weight:600}

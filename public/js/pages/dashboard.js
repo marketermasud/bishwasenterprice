@@ -1,8 +1,8 @@
 import { db, collection, query, where, orderBy, limit, getDocs, getAggregateFromServer, getCountFromServer, sum, Timestamp } from "../firebase.js";
-import { store, isAdmin } from "../store.js";
+import { store, isAdmin, isCustomer } from "../store.js";
 import { L, esc, $, $$, money, fmtDate, num, statusBadge, startOfDay, startOfMonth, loadScript, errMsg, getLang, toast, firstName, downloadFile, isoDay, round2 } from "../utils.js";
 import { stat, empty, skeleton, avatar } from "../ui.js";
-import { getActiveSRs, available } from "../data.js";
+import { getActiveSRs, available, myCustomerAccount } from "../data.js";
 import { rangeBar, wireRangeBar, rangeWheres } from "../range.js";
 
 const TS = (d) => Timestamp.fromDate(d);
@@ -11,7 +11,43 @@ const cntQ = async (qy) => (await getCountFromServer(qy)).data().count;
 
 export default async function render(ctx) {
   ctx.setTitle(L("ড্যাশবোর্ড", "Dashboard"));
-  return isAdmin() ? adminDash(ctx) : srDash(ctx);
+  return isAdmin() ? adminDash(ctx) : isCustomer() ? customerDash(ctx) : srDash(ctx);
+}
+
+// ===================== কাস্টমার =====================
+async function customerDash({ el }) {
+  const p = store.profile;
+  el.innerHTML = `
+    <div class="page-head"><div><h1>${greet()}, ${esc(firstName(p.name))} 👋</h1><div class="muted small">${esc(store.settings.nameBn)}</div></div></div>
+    <div id="cwrap">${skeleton(2)}</div>`;
+  if (!p.customerId) { $("#cwrap", el).innerHTML = `<div class="card"><div class="notice notice-amber">${L("আপনার অ্যাকাউন্ট এখনো কোনো দোকানে যুক্ত হয়নি। অফিসে যোগাযোগ করুন।", "Your account isn't linked to a shop yet. Please contact the office.")}</div></div>`; return; }
+  try {
+    const a = await myCustomerAccount(p.customerId);
+    const due = a.balance || 0;
+    const recentInv = a.invoices.slice(0, 5), recentPay = a.payments.slice(0, 5);
+    $("#cwrap", el).innerHTML = `
+      <div class="card hero-due mb" style="background:linear-gradient(135deg,var(--brand),var(--brand-600));color:#fff">
+        <div class="small" style="opacity:.85">${esc(a.shop?.shopName || "")}</div>
+        <div style="font-size:.9rem;opacity:.85;margin-top:8px">${L("বর্তমান বকেয়া", "Current due")}</div>
+        <div style="font-size:2rem;font-weight:800;margin-top:2px">${money(due)}</div>
+        <div class="small" style="opacity:.85;margin-top:6px">${due > 0 ? L("অফিসকে পরিশোধ করুন ও পেমেন্ট জানান", "Please pay the office and report it") : L("কোনো বকেয়া নেই — ধন্যবাদ!", "No dues — thank you!")}</div>
+      </div>
+      <div class="grid g2 keep2 mb">
+        <a class="btn btn-primary" href="#/my-order">＋ ${L("অর্ডার দিন", "Place order")}</a>
+        <a class="btn btn-accent" href="#/my-pay">💳 ${L("পেমেন্ট জানান", "Report payment")}</a>
+        <a class="btn btn-ghost" href="#/my-account">🧾 ${L("আমার ইনভয়েস", "My invoices")}</a>
+        <a class="btn btn-ghost" href="#/my-ledger">📒 ${L("লেজার", "Ledger")}</a>
+      </div>
+      <div class="grid g2">
+        <div class="card"><div class="card-head"><h3>${L("সাম্প্রতিক ইনভয়েস", "Recent invoices")}</h3><a href="#/my-account" class="small">${L("সব", "All")} →</a></div>
+          ${recentInv.length ? `<div class="list">${recentInv.map((x) => `<a class="li click" href="#/invoices/${esc(x.no || x.id)}"><div class="li-main"><div class="li-t">${esc(x.no)}</div><div class="li-s">${fmtDate(x.createdAt)}</div></div><b>${money(x.total)}</b></a>`).join("")}</div>` : empty(L("এখনও কোনো ইনভয়েস নেই", "No invoices yet"), "📄")}</div>
+        <div class="card"><div class="card-head"><h3>${L("সাম্প্রতিক পেমেন্ট", "Recent payments")}</h3></div>
+          ${recentPay.length ? `<div class="list">${recentPay.map((x) => `<div class="li"><div class="li-main"><div class="li-t">${money(x.amount)} · ${esc(x.method || "")}</div><div class="li-s">${fmtDate(x.createdAt)} · ${statusBadge(x.status)}</div></div></div>`).join("")}</div>` : empty(L("এখনও কোনো পেমেন্ট নেই", "No payments yet"), "💳")}</div>
+      </div>`;
+  } catch (e) {
+    console.error(e);
+    $("#cwrap", el).innerHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(e))}</div>`;
+  }
 }
 
 function greet() {

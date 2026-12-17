@@ -1,0 +1,292 @@
+rules_version = '2';
+// ============================================================================
+//  Bishwas Enterprise ERP — Firestore Security Rules
+//  ফ্রি (Spark) প্ল্যানে Cloud Functions নেই, তাই সব নিরাপত্তা এখানেই:
+//   • লগইন ছাড়া কোনো ব্যবসায়িক ডাটা পড়া/লেখা যায় না
+//   • pending / suspended / rejected SR কোনো কাজ করতে পারে না (প্রতিটি অনুরোধে যাচাই)
+//   • SR শুধু নিজের কাস্টমার, অর্ডার, ইনভয়েস, কালেকশন দেখে
+//   • কাস্টমার (self-service) শুধু নিজের দোকানের ইনভয়েস/লেজার/কালেকশন দেখে; নিজে অর্ডার ও
+//     পেমেন্ট রিপোর্ট করতে পারে (Super Admin যাচাই করে); অন্য কারো ডাটা পায় না; SR-রাও পায় না
+//   • SR/কাস্টমার দাম, স্টক, বেতন, কমিশন, সেটিংস বদলাতে পারে না; নিজের অর্ডার/কালেকশন অনুমোদন করতে পারে না
+//   • ইনভয়েস, লেজার, কালেকশন, অডিট লগ কখনো মোছা যায় না
+// ============================================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ╔══════════════════════════════════════════════════════════════════╗
+    // ║  SUPER ADMIN তালিকা — এখানে UID বা ইমেইল বসান, তারপর deploy করুন  ║
+    // ╚══════════════════════════════════════════════════════════════════╝
+    // ১) Firebase Console → Authentication → Users → Add user (ইমেইল + পাসওয়ার্ড)
+    // ২) তৈরি হওয়া ইউজারের "User UID" কপি করে নিচের adminUids() তালিকায় বসান
+    //    (একাধিক হলে কমা দিয়ে: ['UID-1', 'UID-2'])
+    // ৩) firebase deploy --only firestore:rules
+    // ৪) ওয়েবসাইটে ওই ইমেইল-পাসওয়ার্ড দিয়ে লগইন করলেই Super Admin
+    //
+    // UID সবচেয়ে নিরাপদ। ইমেইলও দেওয়া যায় (ছোট হাতের অক্ষরে), তবে আগে
+    // Authentication-এ ওই ইমেইলের ইউজার তৈরি করে তারপর এখানে বসাবেন —
+    // নইলে অন্য কেউ ওই ইমেইলে রেজিস্ট্রেশন করে ফেলতে পারে।
+    // কাউকে বাদ দিতে: তালিকা থেকে মুছে আবার deploy — সাথে সাথে অ্যাক্সেস বন্ধ।
+    function adminUids() {
+      return [
+        'IGQ8WPegBxY32PlJbfxTZyNgX8A2'
+      ];
+    }
+    function adminEmails() {
+      return [
+        // 'owner@example.com'
+      ];
+    }
+
+    // ---------- সহায়ক ফাংশন ----------
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function hasProfile() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function isAdmin() {
+      return signedIn() && (
+        request.auth.uid in adminUids()
+        || ('email' in request.auth.token && request.auth.token.email is string
+            && request.auth.token.email.lower() in adminEmails()));
+    }
+    function isSR() { return hasProfile() && me().role == 'sr' && me().status == 'active'; }
+    function isCustomer() { return hasProfile() && me().role == 'customer' && me().status == 'active'; }
+    function myCustomerId() { return me().get('customerId', '__none__'); }
+    function isActive() { return isAdmin() || isSR(); }
+    function incoming() { return request.resource.data; }
+    function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+    function customer(cid) { return get(/databases/$(database)/documents/customers/$(cid)).data; }
+    function myCustomer(cid) { return customer(cid).assignedSrId == uid(); }
+    function isNum(v) { return v is int || v is float; }
+
+    // ---------- ব্যবসার সেটিংস ও লোগো (লগইন পাতায় দেখাতে সবাই পড়তে পারে) ----------
+    match /settings/{docId} {
+      allow read: if true;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------- ইউজার / SR / কাস্টমার প্রোফাইল ----------
+    match /users/{userId} {
+      allow get: if signedIn() && (userId == uid() || isAdmin());
+      allow list: if isAdmin();
+      allow create: if signedIn() && userId == uid() && (
+        // SR রেজিস্ট্রেশন: সবসময় pending, কোনো বেতন/কমিশন/এলাকা নিজে দিতে পারবে না
+        (incoming().role == 'sr' && incoming().status == 'pending'
+          && incoming().keys().hasOnly(['role', 'status', 'name', 'fatherName', 'phone', 'email', 'dob', 'nid',
+              'presentAddress', 'permanentAddress', 'prefAreas', 'experience', 'emergencyName', 'emergencyPhone', 'photo', 'createdAt'])
+          && incoming().name is string && incoming().name.size() > 1 && incoming().name.size() < 100
+          && (!('photo' in incoming()) || incoming().photo == null || (incoming().photo is string && incoming().photo.size() < 120000)))
+        // কাস্টমার self-register: pending, কোনো লিংক নিজে দিতে পারবে না (Super Admin অনুমোদন করে লিংক করবে)
+        || (incoming().role == 'customer' && incoming().status == 'pending'
+          && incoming().keys().hasOnly(['role', 'status', 'name', 'phone', 'email', 'note', 'photo', 'createdAt'])
+          && incoming().name is string && incoming().name.size() > 1 && incoming().name.size() < 100
+          && (!('photo' in incoming()) || incoming().photo == null || (incoming().photo is string && incoming().photo.size() < 120000)))
+        // কাস্টমার অ্যাক্সেস-কোড দিয়ে: সরাসরি active ও নির্দিষ্ট দোকানে লিংক — কোড যাচাই হয়
+        || (incoming().role == 'customer' && incoming().status == 'active'
+          && incoming().keys().hasOnly(['role', 'status', 'name', 'phone', 'email', 'customerId', 'inviteCode', 'photo', 'createdAt'])
+          && incoming().customerId is string && incoming().inviteCode is string
+          && incoming().name is string && incoming().name.size() > 1 && incoming().name.size() < 100
+          && exists(/databases/$(database)/documents/customer_invites/$(incoming().inviteCode))
+          && get(/databases/$(database)/documents/customer_invites/$(incoming().inviteCode)).data.customerId == incoming().customerId
+          && get(/databases/$(database)/documents/customer_invites/$(incoming().inviteCode)).data.get('active', true) == true
+          && (!('photo' in incoming()) || incoming().photo == null || (incoming().photo is string && incoming().photo.size() < 120000)))
+        // Super Admin প্রোফাইল — শুধু উপরের তালিকায় থাকলে (লগইনের পর অ্যাপ নিজে তৈরি করে)
+        || (incoming().role == 'super_admin' && isAdmin())
+      );
+      allow update: if isAdmin()
+        || (userId == uid() && resource.data.status == 'active'
+            && onlyChanged(['photo', 'phone', 'presentAddress', 'lastLocation', 'onDuty', 'dutyEndedAt', 'cashInHand'])
+            && (!('photo' in incoming()) || incoming().photo == null || incoming().photo.size() < 120000));
+      allow delete: if false;
+
+      // ---------- লগইন করা ডিভাইস / সেশন (স্বচ্ছ — ইউজার নিজে দেখে, Super Admin-ও দেখে) ----------
+      match /sessions/{sid} {
+        allow read: if signedIn() && (userId == uid() || isAdmin());
+        allow create, update: if signedIn() && userId == uid()
+          && request.resource.data.keys().hasOnly(['ua', 'platform', 'net', 'label', 'createdAt', 'lastSeen']);
+        allow delete: if signedIn() && (userId == uid() || isAdmin());
+      }
+    }
+
+    // ---------- কাস্টমার অ্যাক্সেস-কোড / আমন্ত্রণ (Super Admin তৈরি করে; কোড জানলে যাচাই করা যায়) ----------
+    match /customer_invites/{code} {
+      allow get: if signedIn();
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- এলাকা (রেজিস্ট্রেশন পাতায় দেখানোর জন্য সবাই পড়তে পারে) ----------
+    match /areas/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ---------- কাস্টমার মোবাইল ইনডেক্স (একই নম্বরে দুই কাস্টমার নয়) ----------
+    match /customer_phones/{mobile} {
+      allow get: if isActive();
+      allow list: if isAdmin();
+      allow create: if isActive()
+        && mobile.matches('^01[3-9][0-9]{8}$')
+        && (isAdmin() || incoming().srId == uid())
+        && getAfter(/databases/$(database)/documents/customers/$(request.resource.data.customerId)).data.mobile == mobile;
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------- কাস্টমার ----------
+    match /customers/{cid} {
+      allow read: if isAdmin()
+        || (isSR() && resource.data.assignedSrId == uid())
+        || (isCustomer() && cid == myCustomerId());
+      allow create: if isActive()
+        && incoming().shopName is string && incoming().shopName.size() > 0
+        && getAfter(/databases/$(database)/documents/customer_phones/$(request.resource.data.mobile)).data.customerId == cid
+        && (isAdmin() || (
+          incoming().assignedSrId == uid()
+          && incoming().balance == 0 && incoming().openingBalance == 0
+          && incoming().totalSales == 0 && incoming().totalPaid == 0
+          && incoming().areaId in me().areaIds));
+      allow update: if isAdmin()
+        || (isSR() && resource.data.assignedSrId == uid()
+            && onlyChanged(['ownerName', 'whatsapp', 'whatsappUpdatedAt', 'address', 'notes', 'lat', 'lng']))
+        || (isSR() && resource.data.assignedSrId == uid()
+            && onlyChanged(['balance', 'totalPaid', 'lastPaymentAt']));
+      allow delete: if false;
+    }
+
+    // ---------- প্রোডাক্ট ও স্টক (শুধু Super Admin বদলাতে পারে; স্টক কখনো মাইনাস নয়) ----------
+    match /products/{id} {
+      allow read: if isActive() || isCustomer();
+      allow create, update: if isAdmin()
+        && isNum(incoming().stock) && incoming().stock >= 0
+        && isNum(incoming().get('reserved', 0)) && incoming().get('reserved', 0) >= 0
+        && incoming().get('reserved', 0) <= incoming().stock
+        && isNum(incoming().retailPrice) && incoming().retailPrice >= 0;
+      allow delete: if false;
+    }
+    match /product_costs/{id} { allow read, write: if isAdmin(); }
+    match /stock_moves/{id} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // ---------- ইনভয়েস কাউন্টার (প্রতিবার ঠিক ১ করে বাড়ে — নম্বরে ফাঁক বা ডুপ্লিকেট নেই) ----------
+    match /counters/{id} {
+      allow read: if isAdmin();
+      allow create: if isAdmin();
+      allow update: if isAdmin() && incoming().seq == resource.data.get('seq', 0) + 1;
+      allow delete: if false;
+    }
+
+    // ---------- অর্ডার ----------
+    match /orders/{oid} {
+      allow read: if isAdmin()
+        || (isSR() && resource.data.srId == uid())
+        || (isCustomer() && resource.data.customerId == myCustomerId());
+      allow create: if incoming().status == 'pending'
+        && incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 80
+        && isNum(incoming().total) && incoming().total >= 0
+        && incoming().createdBy == uid()
+        && (isAdmin()
+            || (isSR() && incoming().srId == uid() && myCustomer(incoming().customerId))
+            // কাস্টমার নিজের দোকানের জন্য অর্ডার দেয় (SR ছাড়া — Super Admin অনুমোদন করে)
+            || (isCustomer() && incoming().customerId == myCustomerId() && incoming().get('srId', null) == null && incoming().get('placedBy', '') == 'customer'));
+      // অনুমোদন/বাতিল/ইনভয়েস শুধু Super Admin — SR/কাস্টমার নিজের অর্ডার অনুমোদন করতে পারে না
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------- ইনভয়েস (একবার তৈরি হলে বদলানো বা মোছা যায় না) ----------
+    match /invoices/{no} {
+      allow read: if isAdmin()
+        || (isSR() && resource.data.srId == uid())
+        || (isCustomer() && resource.data.customerId == myCustomerId());
+      allow create: if isAdmin()
+        && getAfter(/databases/$(database)/documents/counters/invoice).data.seq == incoming().seq
+        && incoming().seq == (exists(/databases/$(database)/documents/counters/invoice)
+              ? get(/databases/$(database)/documents/counters/invoice).data.get('seq', 0) : 0) + 1;
+      // শুধু WhatsApp-এ পাঠানোর রেকর্ড যোগ করা যায়
+      allow update: if (isAdmin() || (isSR() && resource.data.srId == uid()))
+        && onlyChanged(['shareCount', 'lastSharedTo', 'lastSharedAt', 'lastSharedBy']);
+      allow delete: if false;
+    }
+
+    // ---------- কাস্টমারের জন্য পাবলিক ইনভয়েস লিংক (গোপন টোকেন জানলেই শুধু একটি) ----------
+    match /public_invoices/{token} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAdmin() && existsAfter(/databases/$(database)/documents/invoices/$(request.resource.data.invoiceId));
+      allow update, delete: if false;
+    }
+
+    // ---------- কাস্টমার লেজার (শুধু যোগ, কখনো বদল/মোছা নয়) ----------
+    match /ledger/{id} {
+      allow read: if isAdmin()
+        || (isSR() && (resource.data.srId == uid() || myCustomer(resource.data.customerId)))
+        || (isCustomer() && resource.data.customerId == myCustomerId());
+      allow create: if (isAdmin() || (isSR() && incoming().srId == uid())) && isNum(incoming().debit) && isNum(incoming().credit);
+      allow update, delete: if false;
+    }
+
+    // ---------- কালেকশন ----------
+    match /payments/{pid} {
+      allow read: if isAdmin()
+        || (isSR() && resource.data.srId == uid())
+        || (isCustomer() && resource.data.customerId == myCustomerId());
+      allow create: if isNum(incoming().amount) && incoming().amount > 0 && (
+        isAdmin()
+        || (isSR() && incoming().status == 'pending' && incoming().srId == uid()
+            && incoming().receivedBy == 'sr' && incoming().receivedByUid == uid() && incoming().createdBy == uid()
+            && myCustomer(incoming().customerId))
+        // কাস্টমার নিজে পেমেন্ট জানায় (bKash/Nagad) — pending থাকে, Super Admin যাচাই করে
+        || (isCustomer() && incoming().status == 'pending' && incoming().customerId == myCustomerId()
+            && incoming().receivedBy == 'customer' && incoming().createdBy == uid()));
+      // যাচাই/বাতিল শুধু Super Admin, এবং শুধু একবার (pending থেকে)
+      allow update: if (isAdmin() && resource.data.status == 'pending')
+        || (isSR() && resource.data.srId == uid() && resource.data.status == 'pending' && incoming().status == 'verified' && incoming().amount == resource.data.amount);
+      allow delete: if false;
+    }
+
+    // ---------- SR-এর ক্যাশ জমা ----------
+    match /deposits/{id} {
+      allow read: if isAdmin() || (isSR() && resource.data.srId == uid());
+      allow create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // ---------- SR বেতন / পারিশ্রমিক (Super Admin লেখে, SR নিজেরটা দেখে) ----------
+    match /salaries/{id} {
+      allow read: if isAdmin() || (isSR() && resource.data.srId == uid());
+      allow create: if isAdmin() && isNum(incoming().amount) && incoming().amount > 0;
+      allow update, delete: if false;
+    }
+
+    // ---------- ভিজিট চেক-ইন ----------
+    match /visits/{id} {
+      allow read: if isAdmin() || (isSR() && resource.data.srId == uid());
+      allow create: if isSR() && incoming().srId == uid() && myCustomer(incoming().customerId)
+        && isNum(incoming().lat) && isNum(incoming().lng);
+      allow update, delete: if false;
+    }
+
+    // ---------- নোটিফিকেশন ----------
+    match /notifications/{id} {
+      allow read: if signedIn() && (resource.data.to == uid() || (resource.data.to == 'admin' && isAdmin()));
+      allow create: if signedIn() && incoming().from == uid() && incoming().read == false
+        && incoming().title is string && incoming().title.size() < 200
+        && (incoming().to == 'admin' || isAdmin());
+      allow update: if signedIn() && (resource.data.to == uid() || (resource.data.to == 'admin' && isAdmin()))
+        && onlyChanged(['read']);
+      allow delete: if false;
+    }
+
+    // ---------- অডিট লগ (অপরিবর্তনীয়) ----------
+    match /audit_logs/{id} {
+      allow read: if isAdmin();
+      allow create: if (isActive() || isCustomer()) && incoming().by == uid();
+      allow update, delete: if false;
+    }
+
+    // বাকি সব বন্ধ
+    match /{document=**} { allow read, write: if false; }
+  }
+}

@@ -2,7 +2,7 @@ import { auth, db, doc, updateDoc, signOut, sendPasswordResetEmail, collection, 
 import { store, isAdmin, subscribe } from "../store.js";
 import { L, esc, $, $$, toast, errMsg, compressImage, money, fmtDate, num, setLang, getLang, openModal, normalizeBDMobile } from "../utils.js";
 import { pageHead, kv, avatar, withBusy, stat } from "../ui.js";
-import { srAccount, getSalaries } from "../data.js";
+import { srAccount, getSalaries, getSessions } from "../data.js";
 import { canInstall, promptInstall, startDuty, stopDuty, onDuty } from "../app.js";
 
 // Super Admin নিজের সব তথ্য বদলাতে পারেন; SR শুধু মোবাইল, ঠিকানা ও ছবি (বাকিটা অফিস ঠিক করে)
@@ -65,6 +65,7 @@ export default function render({ el, setTitle, go }) {
           ${!admin ? `<div class="card"><div class="card-head"><h3>${L("কোম্পানির সাথে আমার হিসাব", "My account with company")}</h3></div><div id="acct">…</div></div>` : ""}
           ${!admin ? `<div class="card"><div class="card-head"><h3>${L("আমার ক্যাশ জমার ইতিহাস", "My deposits")}</h3></div><div id="deps" class="small muted">…</div></div>` : ""}
           ${!admin ? `<div class="card"><div class="card-head"><h3>${L("আমার বেতন / পারিশ্রমিক", "My salary")}</h3></div><div id="sal" class="small muted">…</div></div>` : ""}
+          <div class="card"><div class="card-head"><h3>${L("আমার ডিভাইস / লগইন", "My devices / logins")}</h3></div><div id="mydev" class="small muted">…</div></div>
         </div>
       </div>`;
 
@@ -94,6 +95,12 @@ export default function render({ el, setTitle, go }) {
     $("#install", el).onclick = promptInstall;
     $("#pw", el).onclick = async () => { try { await sendPasswordResetEmail(auth, store.profile.email); toast(L("ইমেইলে লিংক পাঠানো হয়েছে", "Reset link sent")); } catch (er) { toast(errMsg(er), "err"); } };
     $("#out", el).onclick = async () => { if (onDuty()) await stopDuty(); await signOut(auth); go("/login"); };
+    getSessions(store.user.uid).then((ds) => {
+      const box = $("#mydev", el); if (!box) return;
+      box.innerHTML = ds.length
+        ? `<div class="small muted mb">${ds.length} ${L("টি ডিভাইসে লগইন আছে", "device(s) signed in")}</div><div class="list">${ds.map((s) => `<div class="li"><div class="li-main"><div class="li-t">${esc(s.label || s.platform || "Device")}${s.id === (localStorage.getItem("be_sid") || "") ? ` <span class="pill" style="background:var(--brand-50);color:var(--brand)">${L("এই ডিভাইস", "this device")}</span>` : ""}</div><div class="li-s">${L("সর্বশেষ সক্রিয়", "Last active")}: ${fmtDate(s.lastSeen, true)}</div></div></div>`).join("")}</div>`
+        : L("এখনও কোনো ডিভাইস রেকর্ড নেই।", "No device records yet.");
+    }).catch(() => {});
     if (!admin) {
       srAccount(store.user.uid).then((a) => {
         const box = $("#acct", el); if (!box) return;

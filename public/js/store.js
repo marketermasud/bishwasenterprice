@@ -38,6 +38,7 @@ export function emit(what) { subs.forEach((fn) => { try { fn(what, state); } cat
 
 export const isAdmin = () => state.profile?.role === "super_admin" && state.profile?.status === "active";
 export const isSR = () => state.profile?.role === "sr" && state.profile?.status === "active";
+export const isCustomer = () => state.profile?.role === "customer" && state.profile?.status === "active";
 export const uid = () => state.user?.uid;
 
 // ব্যবসার সেটিংস ও লোগো — সবার জন্য real-time

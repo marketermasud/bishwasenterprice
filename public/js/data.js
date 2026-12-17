@@ -255,8 +255,8 @@ export async function verifyPayment(payId) {
     const pd = p.data();
     if (pd.status !== "pending") throw new Error(L("এই কালেকশন আগেই যাচাই/বাতিল হয়েছে", "Already processed"));
     const cRef = doc(db, "customers", pd.customerId);
-    const srRef = doc(db, "users", pd.srId);
-    const [c, sr] = await Promise.all([tx.get(cRef), pd.receivedBy === "sr" ? tx.get(srRef) : Promise.resolve(null)]);
+    const srRef = pd.srId ? doc(db, "users", pd.srId) : null;
+    const [c, sr] = await Promise.all([tx.get(cRef), (srRef && pd.receivedBy === "sr") ? tx.get(srRef) : Promise.resolve(null)]);
     const cd = c.data();
     const newBal = round2((cd.balance || 0) - pd.amount);
     tx.update(cRef, { balance: newBal, totalPaid: round2((cd.totalPaid || 0) + pd.amount), lastPaymentAt: serverTimestamp() });
@@ -384,6 +384,148 @@ export async function recordSalary({ srId, srName, amount, forMonth, method, not
 export async function getSalaries(srId) {
   const s = await getDocs(query(collection(db, "salaries"), where("srId", "==", srId), orderBy("at", "desc"), limit(100)));
   return s.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+// ===== ডিভাইস / সেশন (স্বচ্ছ — ইউজার নিজে ও Super Admin দেখে; গোপন ট্র্যাকিং নয়) =====
+function deviceLabel() {
+  const ua = navigator.userAgent || "";
+  let os = "Unknown";
+  if (/Android/i.test(ua)) os = "Android"; else if (/iPhone|iPad|iPod/i.test(ua)) os = "iOS";
+  else if (/Windows/i.test(ua)) os = "Windows"; else if (/Macintosh|Mac OS/i.test(ua)) os = "Mac";
+  else if (/Linux/i.test(ua)) os = "Linux";
+  let br = "Browser";
+  if (/Edg/i.test(ua)) br = "Edge"; else if (/OPR|Opera/i.test(ua)) br = "Opera";
+  else if (/Chrome|CriOS/i.test(ua)) br = "Chrome"; else if (/Firefox|FxiOS/i.test(ua)) br = "Firefox";
+  else if (/Safari/i.test(ua)) br = "Safari";
+  return `${os} · ${br}`;
+}
+function sessionId() {
+  let s = localStorage.getItem("be_sid");
+  if (!s) { s = "dev-" + Date.now().toString(36) + "-" + randomId(8); localStorage.setItem("be_sid", s); }
+  return s;
+}
+/** লগইনের পর ডিভাইসের একটা রেকর্ড রাখে (একই ডিভাইস = একই রেকর্ড, শুধু lastSeen আপডেট) */
+export async function recordSession() {
+  const u = me(); if (!u) return;
+  try {
+    const ref = doc(db, "users", u, "sessions", sessionId());
+    const conn = navigator.connection || {};
+    const net = conn.type || conn.effectiveType || "";
+    const base = { ua: (navigator.userAgent || "").slice(0, 300), platform: deviceLabel(), net: String(net), label: deviceLabel(), lastSeen: serverTimestamp() };
+    const snap = await getDoc(ref).catch(() => null);
+    if (snap && snap.exists()) await setDoc(ref, base, { merge: true });
+    else await setDoc(ref, { ...base, createdAt: serverTimestamp() }, { merge: true });
+  } catch (e) { console.warn("session", e); }
+}
+export async function getSessions(userId) {
+  const s = await getDocs(query(collection(db, "users", userId, "sessions"), orderBy("lastSeen", "desc")));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+// ===== কাস্টমার অ্যাক্সেস-কোড (Super Admin তৈরি করে, কাস্টমার রেজিস্ট্রেশনে ব্যবহার করে) =====
+function genCode() {
+  const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // বিভ্রান্তিকর 0/O/1/I বাদ
+  let s = ""; for (let i = 0; i < 7; i++) s += A[Math.floor(Math.random() * A.length)];
+  return s;
+}
+export async function validateInvite(code) {
+  if (!code) return null;
+  const s = await getDoc(doc(db, "customer_invites", code.trim().toUpperCase()));
+  if (!s.exists()) return null;
+  const d = s.data();
+  if (d.active === false) return null;
+  return { code: code.trim().toUpperCase(), ...d };
+}
+export async function createCustomerInvite(customerId, note = "") {
+  let code = genCode();
+  await setDoc(doc(db, "customer_invites", code), { customerId, note: note || "", active: true, createdBy: me(), byName: myName(), createdAt: serverTimestamp() });
+  audit("invite.create", code, { customerId });
+  return code;
+}
+export async function getCustomerInvites() {
+  const s = await getDocs(query(collection(db, "customer_invites"), orderBy("createdAt", "desc"), limit(300)));
+  return s.docs.map((d) => ({ code: d.id, ...d.data() }));
+}
+export async function setInviteActive(code, active) {
+  await updateDoc(doc(db, "customer_invites", code), { active: !!active });
+}
+
+// ===== কাস্টমার অ্যাকাউন্ট (Super Admin পাশ) =====
+export async function getPendingCustomers() {
+  const s = await getDocs(query(collection(db, "users"), where("role", "==", "customer"), where("status", "==", "pending")));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+export async function getCustomerUsers() {
+  const s = await getDocs(query(collection(db, "users"), where("role", "==", "customer")));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+}
+/** ওনার-ডাইরেক্ট কাস্টমার (কোনো SR নেই — কাস্টমার পোর্টালের জন্য; SR-রা দেখে না) */
+export async function getDirectCustomers() {
+  const s = await getDocs(query(collection(db, "customers"), where("assignedSrId", "==", null)));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.shopName || "").localeCompare(b.shopName || ""));
+}
+/** pending কাস্টমার ইউজারকে একটি দোকানে লিংক করে active করে */
+export async function approveCustomerAccount(userId, customerId, userName = "") {
+  await updateDoc(doc(db, "users", userId), { status: "active", customerId, approvedBy: me(), approvedByName: myName(), approvedAt: serverTimestamp() });
+  await notify(userId, L("আপনার অ্যাকাউন্ট অনুমোদিত হয়েছে 🎉", "Your account is approved 🎉"), L("এখন নিজের ইনভয়েস, বকেয়া ও অর্ডার দেখতে পারবেন।", "You can now see your invoices, dues and orders."), "#/dashboard");
+  audit("customer.approve", userId, { customerId, userName });
+}
+export async function rejectCustomerAccount(userId, reason) {
+  await updateDoc(doc(db, "users", userId), { status: "rejected", statusNote: reason || "" });
+  audit("customer.reject", userId, { reason });
+}
+
+// ===== কাস্টমার পোর্টাল: নিজের দোকানের হিসাব =====
+export async function myCustomerAccount(customerId) {
+  const [c, invS, payS] = await Promise.all([
+    getDoc(doc(db, "customers", customerId)),
+    getDocs(query(collection(db, "invoices"), where("customerId", "==", customerId), orderBy("createdAt", "desc"), limit(300))),
+    getDocs(query(collection(db, "payments"), where("customerId", "==", customerId), orderBy("createdAt", "desc"), limit(300))),
+  ]);
+  const shop = c.exists() ? { id: c.id, ...c.data() } : null;
+  const invoices = invS.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const payments = payS.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return { shop, invoices, payments, balance: shop?.balance || 0 };
+}
+export async function myLedger(customerId) {
+  const s = await getDocs(query(collection(db, "ledger"), where("customerId", "==", customerId), orderBy("at", "asc"), limit(500)));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() })).reverse();
+}
+export async function myOrders(customerId) {
+  const s = await getDocs(query(collection(db, "orders"), where("customerId", "==", customerId), orderBy("createdAt", "desc"), limit(100)));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+// ===== কাস্টমার নিজে অর্ডার দেয় (SR ছাড়া — Super Admin অনুমোদন করে) =====
+export async function customerPlaceOrder({ customerId, customer, items, note }) {
+  if (!items || !items.length) throw new Error(L("অন্তত একটি পণ্য নিন", "Add at least one item"));
+  const t = calcTotals(items, 0, 0, false, 0);
+  const id = newOrderId();
+  await setDoc(doc(db, "orders", id), {
+    srId: null, srName: "",
+    customerId, customerName: customer.shopName, customerMobile: customer.mobile || "", customerType: customer.type || "retailer", areaName: customer.areaName || "",
+    items, ...t, note: (note || "").trim(), status: "pending", placedBy: "customer", overLimit: false,
+    createdBy: me(), createdByName: myName(), createdByRole: "customer", createdAt: serverTimestamp(),
+  });
+  await notify("admin", L("কাস্টমার নতুন অর্ডার দিয়েছে", "Customer placed an order"), `${customer.shopName} — ৳${round2(t.total)}`, `#/orders/${id}`);
+  audit("order.customer_place", id, { customerId, total: t.total });
+  return id;
+}
+
+// ===== কাস্টমার নিজে পেমেন্ট জানায় (bKash/Nagad) — pending, Super Admin যাচাই করে =====
+export async function customerReportPayment({ customerId, customerName, amount, method, ref, note }) {
+  amount = round2(amount);
+  if (amount <= 0) throw new Error(L("টাকার পরিমাণ দিন", "Enter amount"));
+  const id = "PAY-" + Date.now().toString(36).toUpperCase() + "-" + randomId(5);
+  await setDoc(doc(db, "payments", id), {
+    customerId, customerName: customerName || "", srId: null, srName: "",
+    amount, method: method || "bkash", ref: (ref || "").trim(), note: (note || "").trim(),
+    status: "pending", receivedBy: "customer", receivedByUid: me(), receivedByName: myName(),
+    createdBy: me(), createdAt: serverTimestamp(),
+  });
+  await notify("admin", L("কাস্টমার পেমেন্ট জানিয়েছে", "Customer reported a payment"), `${customerName} — ৳${amount} (${method})`, "#/payments");
+  audit("payment.customer_report", id, { customerId, amount, method });
+  return id;
 }
 
 export function appBaseUrl() {

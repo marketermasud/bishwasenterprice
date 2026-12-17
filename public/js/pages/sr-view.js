@@ -2,7 +2,7 @@ import { db, doc, onSnapshot, updateDoc, serverTimestamp, collection, query, whe
 import { store } from "../store.js";
 import { L, esc, $, $$, fmtDate, statusBadge, money, num, qtyFmt, toast, errMsg, openModal, confirmBox, startOfMonth, isoDay, normalizeBDMobile } from "../utils.js";
 import { pageHead, kv, avatar, stat, withBusy, opt, empty, skeleton } from "../ui.js";
-import { getAreas, audit, notify, srAccount, recordSalary, getSalaries } from "../data.js";
+import { getAreas, audit, notify, srAccount, recordSalary, getSalaries, getSessions } from "../data.js";
 
 export default function render({ el, params, setTitle, go }) {
   setTitle(L("SR প্রোফাইল", "SR profile"));
@@ -28,6 +28,16 @@ export default function render({ el, params, setTitle, go }) {
         ${stat(L("আনুমানিক কমিশন", "Est. commission"), money(comm), `${num(u.commissionRate || 0)}% · ${num(cust.data().count)} ${L("কাস্টমার", "customers")}`, "★", "green")}
       </div>`;
     } catch (e) { box.innerHTML = `<div class="notice notice-amber small">${esc(errMsg(e))}</div>`; }
+  }
+
+  async function loadDevices(box) {
+    const d = $("#sr-dev", box); if (!d) return;
+    try {
+      const ds = await getSessions(id);
+      d.innerHTML = ds.length
+        ? `<div class="small muted mb">${ds.length} ${L("টি ডিভাইসে লগইন আছে", "device(s) signed in")}</div><div class="list">${ds.map((s) => `<div class="li"><div class="li-main"><div class="li-t">${esc(s.label || s.platform || "Device")}${s.net ? ` <span class="pill">${esc(s.net)}</span>` : ""}</div><div class="li-s">${L("সর্বশেষ সক্রিয়", "Last active")}: ${fmtDate(s.lastSeen, true)}</div><div class="tiny muted" style="word-break:break-all">${L("ডিভাইস আইডি", "Device ID")}: <code>${esc(s.id)}</code></div></div></div>`).join("")}</div>`
+        : L("এখনও কোনো ডিভাইস রেকর্ড নেই।", "No device records yet.");
+    } catch (e) { d.innerHTML = `<div class="small muted">${esc(errMsg(e))}</div>`; }
   }
 
   function paint() {
@@ -94,8 +104,9 @@ export default function render({ el, params, setTitle, go }) {
           [L("মাসিক টার্গেট", "Monthly target"), u.target ? money(u.target) : "—"],
           [L("অনুমোদন", "Approved"), u.approvedAt ? `${fmtDate(u.approvedAt)} · ${esc(u.approvedByName || "")}` : "—"],
           [L("শেষ লোকেশন", "Last location"), u.lastLocation ? `<a target="_blank" rel="noopener" href="https://maps.google.com/?q=${u.lastLocation.lat},${u.lastLocation.lng}">${L("ম্যাপে দেখুন", "View on map")}</a> · ${fmtDate(u.lastLocation.at, true)}` : "—"],
-        ])}</div>`;
-      if (u.status === "active") loadStats();
+        ])}</div>
+        ${u.status === "active" ? `<div class="card mt"><div class="card-head"><h3>${L("ডিভাইস ও লগইন", "Devices & logins")}</h3></div><div id="sr-dev" class="small muted">…</div></div>` : ""}`;
+      if (u.status === "active") { loadStats(); loadDevices(box); }
     } else if (tab === "goods") {
       box.innerHTML = skeleton(4);
       loadGoods(box);

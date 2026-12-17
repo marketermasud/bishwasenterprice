@@ -1,7 +1,8 @@
 import {
   auth, db, onAuthStateChanged, signOut, doc, onSnapshot, collection, query, where, limit, updateDoc, serverTimestamp, setDoc, getDoc,
 } from "./firebase.js";
-import { store, emit, subscribe, isAdmin, isSR, startSettingsListener, logoHTML } from "./store.js";
+import { store, emit, subscribe, isAdmin, isSR, isCustomer, startSettingsListener, logoHTML } from "./store.js";
+import { recordSession } from "./data.js";
 import { L, esc, $, $$, toast, setLang, getLang, initials, errMsg } from "./utils.js";
 
 // ===== রুট টেবিল =====
@@ -9,6 +10,7 @@ import { L, esc, $, $$, toast, setLang, getLang, initials, errMsg } from "./util
 const ROUTES = [
   { path: "/login", page: "login", role: "public" },
   { path: "/register", page: "register", role: "public" },
+  { path: "/register-customer", page: "register-customer", role: "public" },
   { path: "/pending", page: "pending", role: "auth" },
   { path: "/dashboard", page: "dashboard", role: "any" },
   { path: "/orders", page: "orders", role: "any" },
@@ -25,10 +27,19 @@ const ROUTES = [
   { path: "/srs/:id", page: "sr-view", role: "admin" },
   { path: "/cash", page: "cash", role: "admin" },
   { path: "/tracking", page: "tracking", role: "admin" },
+  { path: "/customer-accounts", page: "customer-accounts", role: "admin" },
   { path: "/notifications", page: "notifications", role: "any" },
   { path: "/settings", page: "settings", role: "admin" },
   { path: "/profile", page: "profile", role: "any" },
+  // কাস্টমার পোর্টাল (role: customer)
+  { path: "/my-account", page: "my-account", role: "customer" },
+  { path: "/my-ledger", page: "my-ledger", role: "customer" },
+  { path: "/my-order", page: "my-order", role: "customer" },
+  { path: "/my-pay", page: "my-pay", role: "customer" },
 ];
+
+// কাস্টমার যেসব পাতায় যেতে পারে (অন্য সব পাতা তার জন্য বন্ধ)
+const CUSTOMER_PAGES = ["dashboard", "profile", "notifications", "my-account", "my-ledger", "my-order", "my-pay", "invoice-view"];
 
 function matchRoute(hash) {
   const path = (hash.replace(/^#/, "") || "/dashboard").split("?")[0];
@@ -62,9 +73,21 @@ function navItems() {
     { to: "/cash", i: "💰", t: L("SR ক্যাশ ও জমা", "SR cash & deposits") },
     { to: "/areas", i: "📍", t: L("এলাকা", "Areas") },
     { to: "/tracking", i: "🛰", t: L("SR লোকেশন ও ভিজিট", "SR tracking") },
+    { to: "/customer-accounts", i: "🪪", t: L("কাস্টমার অ্যাকাউন্ট", "Customer accounts") },
     { sec: L("সিস্টেম", "System") },
     { to: "/notifications", i: "🔔", t: L("নোটিফিকেশন", "Notifications") },
     { to: "/settings", i: "⚙", t: L("সেটিংস ও ব্যাকআপ", "Settings & backup") },
+    { to: "/profile", i: "👤", t: L("আমার প্রোফাইল", "My profile") },
+  ];
+  if (isCustomer()) return [
+    { sec: L("আমার", "Mine") },
+    { to: "/dashboard", i: "◧", t: L("ড্যাশবোর্ড", "Dashboard") },
+    { to: "/my-account", i: "🧾", t: L("আমার ইনভয়েস ও বকেয়া", "Invoices & dues") },
+    { to: "/my-ledger", i: "📒", t: L("লেজার (লেনদেন)", "Ledger") },
+    { to: "/my-order", i: "＋", t: L("অর্ডার দিন", "Place order") },
+    { to: "/my-pay", i: "💳", t: L("পেমেন্ট জানান", "Report payment") },
+    { sec: L("অন্যান্য", "Other") },
+    { to: "/notifications", i: "🔔", t: L("নোটিফিকেশন", "Notifications") },
     { to: "/profile", i: "👤", t: L("আমার প্রোফাইল", "My profile") },
   ];
   return [
@@ -87,6 +110,13 @@ function bottomItems() {
     { to: "/orders", i: "🧾", t: L("অর্ডার", "Orders") },
     { to: "/orders/new", i: "＋", t: L("বিক্রি", "Sell"), fab: true },
     { to: "/payments", i: "💳", t: L("কালেকশন", "Collect") },
+    { menu: true, i: "☰", t: L("মেনু", "Menu") },
+  ];
+  if (isCustomer()) return [
+    { to: "/dashboard", i: "◧", t: L("হোম", "Home") },
+    { to: "/my-account", i: "🧾", t: L("ইনভয়েস", "Invoices") },
+    { to: "/my-order", i: "＋", t: L("অর্ডার", "Order"), fab: true },
+    { to: "/my-pay", i: "💳", t: L("পেমেন্ট", "Pay") },
     { menu: true, i: "☰", t: L("মেনু", "Menu") },
   ];
   return [
@@ -134,7 +164,7 @@ function buildLayout() {
     <aside class="sidebar" id="sidebar">
       <div class="side-brand">
         <span id="sb-logo">${logoHTML(40)}</span>
-        <div><div class="nm" id="sb-name">${esc(getLang() === "en" ? s.nameEn : s.nameBn)}</div><div class="sub">ERP · ${isAdmin() ? "SUPER ADMIN" : "SALES REP"}</div></div>
+        <div><div class="nm" id="sb-name">${esc(getLang() === "en" ? s.nameEn : s.nameBn)}</div><div class="sub">ERP · ${isAdmin() ? "SUPER ADMIN" : isCustomer() ? "CUSTOMER" : "SALES REP"}</div></div>
       </div>
       <nav class="side-nav" id="side-nav"></nav>
       <div class="side-foot">
@@ -210,6 +240,12 @@ async function router() {
     return mountPage(r, $("#root"), seq);
   }
   if (r.page === "pending") return go("/dashboard");
+  // কাস্টমার শুধু নিজের পাতাগুলোতে; বাকি সব পাতা তার জন্য বন্ধ
+  if (isCustomer()) {
+    if (!CUSTOMER_PAGES.includes(r.page)) return go("/dashboard");
+  } else if (r.role === "customer") {
+    return go("/dashboard");
+  }
   if (r.role === "admin" && !isAdmin()) { toast(L("এই পাতা শুধু Super Admin-এর জন্য", "Super Admin only"), "err"); return go("/dashboard"); }
   if (r.role === "sr" && !isSR()) return go("/dashboard");
   if (!layoutBuilt || !$("#view")) buildLayout(); else renderNav();
@@ -333,6 +369,7 @@ onAuthStateChanged(auth, (user) => {
       // SR চাইলে প্রোফাইল থেকে সাময়িক বন্ধ করতে পারে ("আজকের মতো বন্ধ") — পরে অ্যাপ খুললে আবার চালু হবে।
       if (prof?.status === "active" && prof.role === "sr" && localStorage.getItem("be_duty_paused") !== "1") startDuty();
       if (prof && prof.status !== "active" && onDuty()) stopDuty();
+      if (prof?.status === "active") recordSession(); // স্বচ্ছ ডিভাইস রেকর্ড (ইউজার নিজে ও Super Admin দেখে)
       router();
     }
   }, (e) => {
