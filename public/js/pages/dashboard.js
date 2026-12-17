@@ -92,22 +92,45 @@ async function adminDash({ el }) {
     <div class="card mt"><div class="card-head"><h3>${L("গত ১৪ দিনের বিক্রি ও কালেকশন", "Sales & collections — last 14 days")}</h3></div><div class="chart-box"><canvas id="ch"></canvas></div></div>
     <div class="card mt"><div class="card-head"><h3>${L("এলাকাভিত্তিক রিপোর্ট", "Territory report")}</h3><button class="btn btn-ghost btn-sm" id="terr-btn">${L("লোড করুন", "Load")}</button></div><div id="terr" class="small muted">${L("এলাকা অনুযায়ী কাস্টমার, বকেয়া ও মোট বিক্রি দেখতে \"লোড করুন\" চাপুন।", "Click Load to see customers, dues and sales by area.")}</div></div>`;
 
-  const inv = collection(db, "invoices"), pay = collection(db, "payments");
+  const invC = collection(db, "invoices"), payC = collection(db, "payments");
   let srReport = [], curLabel = "";
+  const toDate = (ts) => ts ? (ts.toDate ? ts.toDate() : new Date((ts.seconds || 0) * 1000)) : null;
+  const inRange = (d, r) => d && (!r.from || d >= r.from) && (!r.to || d < r.to);
+
+  // সব ইনভয়েস ও যাচাইকৃত কালেকশন একবার আনি — পরিসরের হিসাব client-side (কোনো composite index লাগে না)
+  let _data = null;
+  const ensureData = async () => {
+    if (_data) return _data;
+    const [invSnap, paySnap, srs] = await Promise.all([
+      getDocs(invC),
+      getDocs(query(payC, where("status", "==", "verified"))),
+      getActiveSRs(),
+    ]);
+    _data = {
+      invoices: invSnap.docs.map((d) => { const x = d.data(); return { ...x, _c: toDate(x.createdAt) }; }),
+      payments: paySnap.docs.map((d) => { const x = d.data(); return { ...x, _v: toDate(x.verifiedAt) }; }),
+      srs,
+    };
+    return _data;
+  };
 
   // ---- বর্তমান স্ন্যাপশট (পরিসর-নিরপেক্ষ): স্টক মূল্য, বাজারে বকেয়া, SR-দের হাতে নগদ ----
   let snapshotHTML = skeleton(1);
   const loadSnapshot = async () => {
     try {
-      const [due, customers, activeSr, pendingSr, pendOrders, prodSnap, srCash] = await Promise.all([
-        sumQ(collection(db, "customers"), "balance"),
-        cntQ(collection(db, "customers")),
-        cntQ(query(collection(db, "users"), where("role", "==", "sr"), where("status", "==", "active"))),
+      const [custSnap, srSnap, pendingSr, pendOrders, prodSnap] = await Promise.all([
+        getDocs(collection(db, "customers")),
+        getDocs(query(collection(db, "users"), where("role", "==", "sr"))),
         cntQ(query(collection(db, "users"), where("status", "==", "pending"))),
         cntQ(query(collection(db, "orders"), where("status", "==", "pending"))),
         getDocs(collection(db, "products")),
-        sumQ(query(collection(db, "users"), where("role", "==", "sr")), "cashInHand"),
       ]);
+      const customers = custSnap.docs.map((d) => d.data());
+      const due = customers.reduce((s, c) => s + (c.balance || 0), 0);
+      const nCust = customers.length;
+      const srDocs = srSnap.docs.map((d) => d.data());
+      const activeSr = srDocs.filter((u) => u.status === "active").length;
+      const srCash = srDocs.reduce((s, u) => s + (u.cashInHand || 0), 0);
       const prods = prodSnap.docs.map((d) => d.data()).filter((x) => x.active !== false);
       const stockValue = prods.reduce((s, x) => s + (x.stock || 0) * (x.dealerPrice || 0), 0);
       const low = prods.filter((x) => (x.minStock || 0) > 0 && available(x) <= x.minStock).length;
@@ -123,7 +146,7 @@ async function adminDash({ el }) {
         <div class="kpi-sec-ttl">${L("বর্তমান অবস্থা", "Current status")}</div>
         <div class="grid g4 keep2">
           ${stat(L("স্টকে মালের মূল্য", "Stock value"), money(stockValue), L("ডিলার দামে", "at dealer price"), "🏬", "green", true)}
-          ${stat(L("সেল হয়েছে, কালেকশন বাকি", "Sold — not yet collected"), money(due), `${num(customers)} ${L("কাস্টমার", "customers")}`, "⏳", "amber", true)}
+          ${stat(L("সেল হয়েছে, কালেকশন বাকি", "Sold — not yet collected"), money(due), `${num(nCust)} ${L("কাস্টমার", "customers")}`, "⏳", "amber", true)}
           ${stat(L("SR-দের হাতে নগদ", "Cash with SRs"), money(srCash), L("জমা দেওয়া বাকি", "pending deposit"), "💰", "amber")}
           ${stat(L("সক্রিয় SR", "Active SRs"), num(activeSr), pendingSr ? `${num(pendingSr)} ${L("আবেদন", "pending")}` : "", "👥", "blue")}
           ${stat(L("অপেক্ষমাণ অর্ডার", "Pending orders"), num(pendOrders), "", "🕒", pendOrders ? "amber" : "green")}
@@ -133,20 +156,19 @@ async function adminDash({ el }) {
     } catch (e) { console.error(e); snapshotHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(e))}</div>`; paint(); }
   };
 
-  // ---- পরিসর-চালিত মেট্রিক (বিক্রি, কালেকশন, ইনভয়েস সংখ্যা) ----
+  // ---- পরিসর-চালিত মেট্রিক (বিক্রি, কালেকশন, ইনভয়েস সংখ্যা) — client-side ফিল্টার ----
   let periodHTML = skeleton(1);
   const loadPeriod = async (r) => {
     curLabel = r.label;
     $("#pnote", el).innerHTML = `📅 ${L("দেখাচ্ছে", "Showing")}: <b>${esc(r.label)}</b>`;
     periodHTML = skeleton(1); $("#srperf", el).innerHTML = skeleton(3); paint();
     try {
-      const invW = rangeWheres("createdAt", r), payW = rangeWheres("verifiedAt", r);
-      const [sales, coll, nInv, nColl] = await Promise.all([
-        sumQ(query(inv, ...invW), "total"),
-        sumQ(query(pay, where("status", "==", "verified"), ...payW), "amount"),
-        cntQ(query(inv, ...invW)),
-        cntQ(query(pay, where("status", "==", "verified"), ...payW)),
-      ]);
+      const { invoices, payments, srs } = await ensureData();
+      const invR = invoices.filter((x) => inRange(x._c, r));
+      const payR = payments.filter((x) => inRange(x._v, r));
+      const sales = invR.reduce((s, x) => s + (x.total || 0), 0);
+      const coll = payR.reduce((s, x) => s + (x.amount || 0), 0);
+      const nInv = invR.length, nColl = payR.length;
       periodHTML = `
         <div class="kpi-sec-ttl">${L("এই পরিসরে", "In this range")} · ${esc(r.label)}</div>
         <div class="grid g4 keep2">
@@ -154,15 +176,12 @@ async function adminDash({ el }) {
           ${stat(L("মোট কালেকশন", "Total collection"), money(coll), `${num(nColl)} ${L("বার", "payments")}`, "💳", "blue", true)}
         </div>`;
       paint();
-      // প্রতি SR
-      const srs = await getActiveSRs();
-      const rows = await Promise.all(srs.map(async (u) => ({
-        u,
-        s: await sumQ(query(inv, where("srId", "==", u.id), ...invW), "total"),
-        c: await sumQ(query(pay, where("srId", "==", u.id), where("status", "==", "verified"), ...payW), "amount"),
-        n: await cntQ(query(inv, where("srId", "==", u.id), ...invW)),
-      })));
-      rows.sort((a, b) => b.c - a.c);
+      // প্রতি SR (client-side গ্রুপিং)
+      const byId = {};
+      srs.forEach((u) => (byId[u.id] = { u, s: 0, c: 0, n: 0 }));
+      invR.forEach((x) => { if (byId[x.srId]) { byId[x.srId].s += x.total || 0; byId[x.srId].n++; } });
+      payR.forEach((x) => { if (byId[x.srId]) byId[x.srId].c += x.amount || 0; });
+      const rows = Object.values(byId).sort((a, b) => b.c - a.c);
       srReport = rows;
       const maxC = Math.max(1, ...rows.map((x) => x.c));
       $("#srperf", el).innerHTML = rows.length ? `<div class="list">${rows.map((x) => `<a class="li click" href="#/srs/${x.u.id}" style="padding:9px 10px">${avatar(x.u)}<div class="li-main"><div class="li-t">${esc(x.u.name)}</div>
@@ -170,7 +189,7 @@ async function adminDash({ el }) {
         <div class="li-s">${L("কালেকশন", "Coll.")} <b>${money(x.c)}</b> · ${L("বিক্রি", "Sales")} ${money(x.s)} · ${num(x.n)} ${L("ইনভয়েস", "inv")}</div></div></a>`).join("")}</div>` : empty(L("সক্রিয় SR নেই", "No active SRs"), "👥");
     } catch (e) {
       console.error(e);
-      periodHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(e))}${e.code === "failed-precondition" ? `<br><span class="small">${L("Firestore ইনডেক্স deploy করুন (firebase deploy --only firestore:indexes)।", "Deploy Firestore indexes.")}</span>` : ""}</div>`;
+      periodHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(e))}</div>`;
       $("#srperf", el).innerHTML = ""; paint();
     }
   };
@@ -197,16 +216,18 @@ async function adminDash({ el }) {
   let chart = null;
   try {
     const days = [...Array(14)].map((_, i) => { const d = startOfDay(); d.setDate(d.getDate() - 13 + i); return d; });
-    const sales = await Promise.all(days.map((d) => { const e = new Date(d); e.setDate(e.getDate() + 1); return sumQ(query(inv, where("createdAt", ">=", TS(d)), where("createdAt", "<", TS(e))), "total"); }));
-    const colls = await Promise.all(days.map((d) => { const e = new Date(d); e.setDate(e.getDate() + 1); return sumQ(query(pay, where("status", "==", "verified"), where("verifiedAt", ">=", TS(d)), where("verifiedAt", "<", TS(e))), "amount"); }));
+    const { invoices: allInv, payments: allPay } = await ensureData();
+    const sumIn = (arr, dkey, vkey, from, to) => arr.reduce((s, x) => (x[dkey] && x[dkey] >= from && x[dkey] < to) ? s + (x[vkey] || 0) : s, 0);
+    const sales = days.map((d) => { const e = new Date(d); e.setDate(e.getDate() + 1); return sumIn(allInv, "_c", "total", d, e); });
+    const colls = days.map((d) => { const e = new Date(d); e.setDate(e.getDate() + 1); return sumIn(allPay, "_v", "amount", d, e); });
     chart = await lineChart($("#ch", el), days.map((d) => num(`${d.getDate()}/${d.getMonth() + 1}`)), [{ label: L("বিক্রি", "Sales"), data: sales }, { label: L("কালেকশন", "Collection"), data: colls }]);
   } catch (e) { console.warn(e); }
 
   // সাম্প্রতিক তালিকা
   try {
     const [ri, rp] = await Promise.all([
-      getDocs(query(inv, orderBy("createdAt", "desc"), limit(6))),
-      getDocs(query(pay, where("status", "==", "verified"), orderBy("verifiedAt", "desc"), limit(6))),
+      getDocs(query(invC, orderBy("createdAt", "desc"), limit(6))),
+      getDocs(query(payC, where("status", "==", "verified"), orderBy("verifiedAt", "desc"), limit(6))),
     ]);
     $("#rinv", el).innerHTML = ri.empty ? empty(L("এখনও কোনো ইনভয়েস নেই", "No invoices yet"), "📄") : `<div class="list">${ri.docs.map((d) => { const x = d.data(); return `<a class="li click" href="#/invoices/${d.id}"><div class="li-main"><div class="li-t">${esc(x.customer?.shopName)}</div><div class="li-s">${esc(x.no)} · ${esc(x.srName)} · ${fmtDate(x.createdAt)}</div></div><b>${money(x.total)}</b></a>`; }).join("")}</div>`;
     $("#rpay", el).innerHTML = rp.empty ? empty(L("এখনও কোনো কালেকশন নেই", "No collections yet"), "💳") : `<div class="list">${rp.docs.map((d) => { const x = d.data(); return `<div class="li"><div class="li-main"><div class="li-t">${esc(x.customerName)}</div><div class="li-s">${esc(x.srName)} · ${fmtDate(x.verifiedAt)}</div></div><b style="color:var(--green)">${money(x.amount)}</b></div>`; }).join("")}</div>`;
