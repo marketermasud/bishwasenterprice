@@ -2,7 +2,7 @@ import { auth, db, doc, updateDoc, signOut, sendPasswordResetEmail, collection, 
 import { store, isAdmin, subscribe } from "../store.js";
 import { L, esc, $, $$, toast, errMsg, compressImage, money, fmtDate, num, setLang, getLang, openModal, normalizeBDMobile } from "../utils.js";
 import { pageHead, kv, avatar, withBusy, stat } from "../ui.js";
-import { srAccount } from "../data.js";
+import { srAccount, getSalaries } from "../data.js";
 import { canInstall, promptInstall, startDuty, stopDuty, onDuty } from "../app.js";
 
 // Super Admin নিজের সব তথ্য বদলাতে পারেন; SR শুধু মোবাইল, ঠিকানা ও ছবি (বাকিটা অফিস ঠিক করে)
@@ -64,6 +64,7 @@ export default function render({ el, setTitle, go }) {
           ${!admin ? `<p class="hint mt">${L("নাম, এলাকা, বেতন ও কমিশন বদলাতে অফিসে যোগাযোগ করুন।", "Contact the office to change name, area or pay.")}</p>` : ""}</div>
           ${!admin ? `<div class="card"><div class="card-head"><h3>${L("কোম্পানির সাথে আমার হিসাব", "My account with company")}</h3></div><div id="acct">…</div></div>` : ""}
           ${!admin ? `<div class="card"><div class="card-head"><h3>${L("আমার ক্যাশ জমার ইতিহাস", "My deposits")}</h3></div><div id="deps" class="small muted">…</div></div>` : ""}
+          ${!admin ? `<div class="card"><div class="card-head"><h3>${L("আমার বেতন / পারিশ্রমিক", "My salary")}</h3></div><div id="sal" class="small muted">…</div></div>` : ""}
         </div>
       </div>`;
 
@@ -112,6 +113,13 @@ export default function render({ el, setTitle, go }) {
         const s = await getDocs(query(collection(db, "deposits"), where("srId", "==", store.user.uid), orderBy("at", "desc"), limit(20)));
         $("#deps", el).innerHTML = s.empty ? L("এখনও কোনো জমা নেই", "No deposits yet") : `<div class="list">${s.docs.map((x) => `<div class="li"><div class="li-main"><div class="li-t">${money(x.data().amount)}</div><div class="li-s">${fmtDate(x.data().at, true)} · ${esc(x.data().method)}</div></div></div>`).join("")}</div>`;
       } catch (er) { $("#deps", el).textContent = errMsg(er); }
+      try {
+        const sals = await getSalaries(store.user.uid);
+        const tot = sals.reduce((s, x) => s + (x.amount || 0), 0);
+        $("#sal", el).innerHTML = sals.length
+          ? `<div class="small muted mb">${L("মোট পাওয়া", "Total received")}: <b>${money(tot)}</b></div><div class="list">${sals.map((x) => `<div class="li"><div class="li-main"><div class="li-t">${money(x.amount)}${x.forMonth ? ` · ${esc(x.forMonth)}` : ""}</div><div class="li-s">${fmtDate(x.at, true)} · ${esc(x.method || "")}${x.note ? " · " + esc(x.note) : ""}</div></div></div>`).join("")}</div>`
+          : L("এখনও কোনো বেতন জমা হয়নি।", "No salary received yet.");
+      } catch (er) { $("#sal", el).textContent = errMsg(er); }
     }
   };
   paint();

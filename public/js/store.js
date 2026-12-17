@@ -28,7 +28,8 @@ const state = {
   user: undefined,     // Firebase auth user (undefined = এখনও জানা যায়নি)
   profile: null,       // users/{uid} ডক
   settings: { ...DEFAULT_SETTINGS },
-  logo: null,          // dataURL
+  logo: null,          // dataURL — অ্যাপ/ব্র্যান্ড লোগো (সব পাতায়)
+  invoiceLogo: null,   // dataURL — শুধু ইনভয়েসে বসে (না থাকলে logo ব্যবহার হয়)
 };
 const subs = new Set();
 export const store = state;
@@ -49,6 +50,7 @@ export function startSettingsListener() {
   }, (e) => console.warn("settings", e.code));
   onSnapshot(doc(db, "settings", "logo"), (snap) => {
     state.logo = snap.exists() ? snap.data().data || null : null;
+    state.invoiceLogo = snap.exists() ? snap.data().invoice || null : null;
     applyBranding(); emit("logo");
   }, (e) => console.warn("logo", e.code));
 }

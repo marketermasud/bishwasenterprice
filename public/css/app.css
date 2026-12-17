@@ -262,3 +262,15 @@ table.tbl{width:100%;border-collapse:collapse;font-size:.92rem}
 @media print{.sidebar,.topbar,.bottom-nav,.no-print,#toasts{display:none!important}.main{margin:0}.content{padding:0}}
 
 @media(max-width:420px){.stat{padding:12px 12px 11px}.stat .k{font-size:.76rem;padding-right:34px}.stat .ico{width:28px;height:28px;font-size:.9rem}.stat .s{font-size:.72rem}}
+
+/* ===== সময়-পরিসর বার (ড্যাশবোর্ড/রিপোর্ট ফিল্টার) ===== */
+.range-bar{margin:4px 0 10px}
+.range-bar .rb-row{display:flex;gap:6px;background:var(--line-2);border-radius:12px;padding:4px;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.range-bar .rb-row::-webkit-scrollbar{display:none}
+.rb-btn{flex:1 0 auto;white-space:nowrap;border:0;background:transparent;font:inherit;font-weight:600;font-size:.84rem;padding:8px 12px;border-radius:9px;cursor:pointer;color:var(--muted);transition:.15s}
+.rb-btn.on{background:#fff;color:var(--brand);box-shadow:var(--shadow-sm)}
+.rb-custom{display:flex;align-items:center;gap:8px;margin-top:8px}
+.rb-custom .input{max-width:170px}
+.rb-dash{color:var(--muted)}
+.period-note{margin-top:2px}
+.kpi-sec-ttl{font-size:.8rem;font-weight:700;letter-spacing:.02em;color:var(--muted);text-transform:none;margin:2px 0 8px}

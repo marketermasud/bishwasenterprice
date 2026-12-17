@@ -14,7 +14,7 @@ async function load() {
     const s = await getDoc(doc(db, "public_invoices", token));
     if (!s.exists()) return fail();
     inv = s.data();
-    try { const l = await getDoc(doc(db, "settings", "logo")); logo = l.exists() ? l.data().data : null; } catch {}
+    try { const l = await getDoc(doc(db, "settings", "logo")); logo = l.exists() ? (l.data().invoice || l.data().data) : null; } catch {}
     try { qr = await qrDataURL(location.href); } catch {}
     paint();
   } catch (e) { fail(e.message); }

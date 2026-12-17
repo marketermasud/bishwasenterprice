@@ -1,9 +1,9 @@
 import { db, collection, query, where, orderBy, limit, getDocs, getAggregateFromServer, getCountFromServer, sum, Timestamp } from "../firebase.js";
 import { store, isAdmin } from "../store.js";
-import { L, esc, $, $$, money, fmtDate, num, statusBadge, startOfDay, startOfMonth, loadScript, errMsg, getLang, toast, firstName } from "../utils.js";
+import { L, esc, $, $$, money, fmtDate, num, statusBadge, startOfDay, startOfMonth, loadScript, errMsg, getLang, toast, firstName, downloadFile, isoDay, round2 } from "../utils.js";
 import { stat, empty, skeleton, avatar } from "../ui.js";
 import { getActiveSRs, available } from "../data.js";
-import { startDuty, stopDuty, onDuty } from "../app.js";
+import { rangeBar, wireRangeBar, rangeWheres } from "../range.js";
 
 const TS = (d) => Timestamp.fromDate(d);
 const sumQ = async (qy, field) => { const r = await getAggregateFromServer(qy, { t: sum(field) }); return r.data().t || 0; };
@@ -37,88 +37,144 @@ async function lineChart(canvas, labels, sets) {
 // ===================== Super Admin =====================
 async function adminDash({ el }) {
   const p = store.profile;
-  const today = startOfDay(), month = startOfMonth();
   el.innerHTML = `
     <div class="page-head"><div><h1>${greet()}, ${esc(firstName(p.name))} 👋</h1><div class="muted small">${fmtDate(new Date())} · ${esc(store.settings.nameBn)}</div></div>
       <div class="row"><a class="btn btn-primary" href="#/orders/new">＋ ${L("নতুন বিক্রি", "New sale")}</a></div></div>
     <div id="todo" class="mb"></div>
+    ${rangeBar("month")}
+    <div class="period-note muted small mb" id="pnote"></div>
     <div id="kpi">${skeleton(2)}</div>
-    <div class="grid mt" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)" id="g1">
-      <div class="card"><div class="card-head"><h3>${L("গত ১৪ দিনের বিক্রি ও কালেকশন", "Sales & collections — last 14 days")}</h3></div><div class="chart-box"><canvas id="ch"></canvas></div></div>
-      <div class="card"><div class="card-head"><h3>${L("SR পারফরম্যান্স (এই মাস)", "SR performance (month)")}</h3></div><div id="srperf">${skeleton(3)}</div></div>
+    <div class="card mt" id="srcard">
+      <div class="card-head"><h3>${L("প্রতি SR — বিক্রি ও কালেকশন", "Per-SR — sales & collection")}</h3>
+        <button class="btn btn-ghost btn-sm" id="sr-csv">⬇ ${L("রিপোর্ট (CSV)", "Report (CSV)")}</button></div>
+      <div id="srperf">${skeleton(3)}</div>
     </div>
     <div class="grid g2 mt">
       <div class="card"><div class="card-head"><h3>${L("সাম্প্রতিক ইনভয়েস", "Recent invoices")}</h3><a href="#/invoices" class="small">${L("সব", "All")} →</a></div><div id="rinv">${skeleton(3)}</div></div>
       <div class="card"><div class="card-head"><h3>${L("সাম্প্রতিক কালেকশন", "Recent collections")}</h3><a href="#/payments?s=verified" class="small">${L("সব", "All")} →</a></div><div id="rpay">${skeleton(3)}</div></div>
     </div>
+    <div class="card mt"><div class="card-head"><h3>${L("গত ১৪ দিনের বিক্রি ও কালেকশন", "Sales & collections — last 14 days")}</h3></div><div class="chart-box"><canvas id="ch"></canvas></div></div>
     <div class="card mt"><div class="card-head"><h3>${L("এলাকাভিত্তিক রিপোর্ট", "Territory report")}</h3><button class="btn btn-ghost btn-sm" id="terr-btn">${L("লোড করুন", "Load")}</button></div><div id="terr" class="small muted">${L("এলাকা অনুযায়ী কাস্টমার, বকেয়া ও মোট বিক্রি দেখতে \"লোড করুন\" চাপুন।", "Click Load to see customers, dues and sales by area.")}</div></div>`;
-  if (window.innerWidth < 1000) $("#g1", el).style.gridTemplateColumns = "1fr";
 
+  const inv = collection(db, "invoices"), pay = collection(db, "payments");
+  let srReport = [], curLabel = "";
+
+  // ---- বর্তমান স্ন্যাপশট (পরিসর-নিরপেক্ষ): স্টক মূল্য, বাজারে বকেয়া, SR-দের হাতে নগদ ----
+  let snapshotHTML = skeleton(1);
+  const loadSnapshot = async () => {
+    try {
+      const [due, customers, activeSr, pendingSr, pendOrders, prodSnap, srCash] = await Promise.all([
+        sumQ(collection(db, "customers"), "balance"),
+        cntQ(collection(db, "customers")),
+        cntQ(query(collection(db, "users"), where("role", "==", "sr"), where("status", "==", "active"))),
+        cntQ(query(collection(db, "users"), where("status", "==", "pending"))),
+        cntQ(query(collection(db, "orders"), where("status", "==", "pending"))),
+        getDocs(collection(db, "products")),
+        sumQ(query(collection(db, "users"), where("role", "==", "sr")), "cashInHand"),
+      ]);
+      const prods = prodSnap.docs.map((d) => d.data()).filter((x) => x.active !== false);
+      const stockValue = prods.reduce((s, x) => s + (x.stock || 0) * (x.dealerPrice || 0), 0);
+      const low = prods.filter((x) => (x.minStock || 0) > 0 && available(x) <= x.minStock).length;
+      // করণীয়
+      const todos = [];
+      if (pendOrders) todos.push(`<a class="li click" href="#/orders?s=pending"><span>🧾</span><div class="li-main"><div class="li-t">${num(pendOrders)} ${L("টি অর্ডার অনুমোদনের অপেক্ষায়", "orders awaiting approval")}</div></div><span>→</span></a>`);
+      if (pendingSr) todos.push(`<a class="li click" href="#/srs"><span>👥</span><div class="li-main"><div class="li-t">${num(pendingSr)} ${L("টি নতুন SR আবেদন", "new SR applications")}</div></div><span>→</span></a>`);
+      if (low) todos.push(`<a class="li click" href="#/products"><span>⚠</span><div class="li-main"><div class="li-t">${num(low)} ${L("টি প্রোডাক্টের স্টক কম", "products low on stock")}</div></div><span>→</span></a>`);
+      if (!store.settings.lastBackupAt || Date.now() - store.settings.lastBackupAt.toDate() > 8 * 864e5) todos.push(`<a class="li click" href="#/settings?tab=backup"><span>💾</span><div class="li-main"><div class="li-t">${L("এক সপ্তাহের বেশি ব্যাকআপ নেওয়া হয়নি", "No backup in over a week")}</div></div><span>→</span></a>`);
+      $("#todo", el).innerHTML = todos.length ? `<div class="card"><div class="card-head"><h3>${L("আজকের করণীয়", "Needs your attention")}</h3></div><div class="list">${todos.join("")}</div></div>` : "";
+      // "বিক্রি হয়েছে কিন্তু কালেকশন বাকি" = বাজারে মোট বকেয়া (বর্তমান)
+      snapshotHTML = `
+        <div class="kpi-sec-ttl">${L("বর্তমান অবস্থা", "Current status")}</div>
+        <div class="grid g4 keep2">
+          ${stat(L("স্টকে মালের মূল্য", "Stock value"), money(stockValue), L("ডিলার দামে", "at dealer price"), "🏬", "green", true)}
+          ${stat(L("সেল হয়েছে, কালেকশন বাকি", "Sold — not yet collected"), money(due), `${num(customers)} ${L("কাস্টমার", "customers")}`, "⏳", "amber", true)}
+          ${stat(L("SR-দের হাতে নগদ", "Cash with SRs"), money(srCash), L("জমা দেওয়া বাকি", "pending deposit"), "💰", "amber")}
+          ${stat(L("সক্রিয় SR", "Active SRs"), num(activeSr), pendingSr ? `${num(pendingSr)} ${L("আবেদন", "pending")}` : "", "👥", "blue")}
+          ${stat(L("অপেক্ষমাণ অর্ডার", "Pending orders"), num(pendOrders), "", "🕒", pendOrders ? "amber" : "green")}
+          ${stat(L("প্রোডাক্ট", "Products"), num(prods.length), low ? `⚠ ${num(low)} ${L("টির স্টক কম", "low")}` : L("স্টক ঠিক আছে", "Stock OK"), "📦", low ? "red" : "green")}
+        </div>`;
+      paint();
+    } catch (e) { console.error(e); snapshotHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(e))}</div>`; paint(); }
+  };
+
+  // ---- পরিসর-চালিত মেট্রিক (বিক্রি, কালেকশন, ইনভয়েস সংখ্যা) ----
+  let periodHTML = skeleton(1);
+  const loadPeriod = async (r) => {
+    curLabel = r.label;
+    $("#pnote", el).innerHTML = `📅 ${L("দেখাচ্ছে", "Showing")}: <b>${esc(r.label)}</b>`;
+    periodHTML = skeleton(1); $("#srperf", el).innerHTML = skeleton(3); paint();
+    try {
+      const invW = rangeWheres("createdAt", r), payW = rangeWheres("verifiedAt", r);
+      const [sales, coll, nInv, nColl] = await Promise.all([
+        sumQ(query(inv, ...invW), "total"),
+        sumQ(query(pay, where("status", "==", "verified"), ...payW), "amount"),
+        cntQ(query(inv, ...invW)),
+        cntQ(query(pay, where("status", "==", "verified"), ...payW)),
+      ]);
+      periodHTML = `
+        <div class="kpi-sec-ttl">${L("এই পরিসরে", "In this range")} · ${esc(r.label)}</div>
+        <div class="grid g4 keep2">
+          ${stat(L("বিক্রি", "Sales"), money(sales), `${num(nInv)} ${L("ইনভয়েস", "invoices")}`, "🧾", "green", true)}
+          ${stat(L("মোট কালেকশন", "Total collection"), money(coll), `${num(nColl)} ${L("বার", "payments")}`, "💳", "blue", true)}
+        </div>`;
+      paint();
+      // প্রতি SR
+      const srs = await getActiveSRs();
+      const rows = await Promise.all(srs.map(async (u) => ({
+        u,
+        s: await sumQ(query(inv, where("srId", "==", u.id), ...invW), "total"),
+        c: await sumQ(query(pay, where("srId", "==", u.id), where("status", "==", "verified"), ...payW), "amount"),
+        n: await cntQ(query(inv, where("srId", "==", u.id), ...invW)),
+      })));
+      rows.sort((a, b) => b.c - a.c);
+      srReport = rows;
+      const maxC = Math.max(1, ...rows.map((x) => x.c));
+      $("#srperf", el).innerHTML = rows.length ? `<div class="list">${rows.map((x) => `<a class="li click" href="#/srs/${x.u.id}" style="padding:9px 10px">${avatar(x.u)}<div class="li-main"><div class="li-t">${esc(x.u.name)}</div>
+        <div style="height:6px;background:var(--line-2);border-radius:4px;margin:4px 0"><div style="height:100%;width:${(x.c / maxC) * 100}%;background:var(--brand);border-radius:4px"></div></div>
+        <div class="li-s">${L("কালেকশন", "Coll.")} <b>${money(x.c)}</b> · ${L("বিক্রি", "Sales")} ${money(x.s)} · ${num(x.n)} ${L("ইনভয়েস", "inv")}</div></div></a>`).join("")}</div>` : empty(L("সক্রিয় SR নেই", "No active SRs"), "👥");
+    } catch (e) {
+      console.error(e);
+      periodHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(e))}${e.code === "failed-precondition" ? `<br><span class="small">${L("Firestore ইনডেক্স deploy করুন (firebase deploy --only firestore:indexes)।", "Deploy Firestore indexes.")}</span>` : ""}</div>`;
+      $("#srperf", el).innerHTML = ""; paint();
+    }
+  };
+
+  const paint = () => { const k = $("#kpi", el); if (k) k.innerHTML = periodHTML + `<div class="mt"></div>` + snapshotHTML; };
+
+  // CSV রিপোর্ট (পরিসর অনুযায়ী প্রতি SR)
+  $("#sr-csv", el).onclick = () => {
+    if (!srReport.length) return toast(L("তথ্য নেই", "No data"), "err");
+    const head = ["SR", "Phone", "Sales", "Collection", "Invoices"];
+    const lines = [head.join(",")].concat(srReport.map((x) => [
+      `"${(x.u.name || "").replace(/"/g, '""')}"`, `"${x.u.phone || ""}"`, round2(x.s), round2(x.c), x.n,
+    ].join(",")));
+    const totS = round2(srReport.reduce((a, x) => a + x.s, 0)), totC = round2(srReport.reduce((a, x) => a + x.c, 0));
+    lines.push(["TOTAL", "", totS, totC, srReport.reduce((a, x) => a + x.n, 0)].join(","));
+    downloadFile(`SR-report_${(curLabel || "").replace(/\s+/g, "-")}_${isoDay()}.csv`, "\ufeff" + lines.join("\n"), "text/csv;charset=utf-8");
+  };
+
+  loadSnapshot();
+  const apply = wireRangeBar(el, loadPeriod, { sel: "month" });
+  apply && apply();
+
+  // চার্ট (গত ১৪ দিন)
   let chart = null;
   try {
-    const inv = collection(db, "invoices"), pay = collection(db, "payments");
-    const [salesToday, salesMonth, salesAll, collToday, collMonth, due, customers, activeSr, pendingSr, pendOrders, prodSnap] = await Promise.all([
-      sumQ(query(inv, where("createdAt", ">=", TS(today))), "total"),
-      sumQ(query(inv, where("createdAt", ">=", TS(month))), "total"),
-      sumQ(inv, "total"),
-      sumQ(query(pay, where("status", "==", "verified"), where("verifiedAt", ">=", TS(today))), "amount"),
-      sumQ(query(pay, where("status", "==", "verified"), where("verifiedAt", ">=", TS(month))), "amount"),
-      sumQ(collection(db, "customers"), "balance"),
-      cntQ(collection(db, "customers")),
-      cntQ(query(collection(db, "users"), where("role", "==", "sr"), where("status", "==", "active"))),
-      cntQ(query(collection(db, "users"), where("status", "==", "pending"))),
-      cntQ(query(collection(db, "orders"), where("status", "==", "pending"))),
-      getDocs(collection(db, "products")),
-    ]);
-    const prods = prodSnap.docs.map((d) => d.data()).filter((x) => x.active !== false);
-    const stockValue = prods.reduce((s, x) => s + (x.stock || 0) * (x.dealerPrice || 0), 0);
-    const low = prods.filter((x) => (x.minStock || 0) > 0 && available(x) <= x.minStock).length;
-    const todos = [];
-    if (pendOrders) todos.push(`<a class="li click" href="#/orders?s=pending"><span>🧾</span><div class="li-main"><div class="li-t">${num(pendOrders)} ${L("টি অর্ডার অনুমোদনের অপেক্ষায়", "orders awaiting approval")}</div></div><span>→</span></a>`);
-    if (pendingSr) todos.push(`<a class="li click" href="#/srs"><span>👥</span><div class="li-main"><div class="li-t">${num(pendingSr)} ${L("টি নতুন SR আবেদন", "new SR applications")}</div></div><span>→</span></a>`);
-    if (low) todos.push(`<a class="li click" href="#/products"><span>⚠</span><div class="li-main"><div class="li-t">${num(low)} ${L("টি প্রোডাক্টের স্টক কম", "products low on stock")}</div></div><span>→</span></a>`);
-    if (!store.settings.lastBackupAt || Date.now() - store.settings.lastBackupAt.toDate() > 8 * 864e5) todos.push(`<a class="li click" href="#/settings?tab=backup"><span>💾</span><div class="li-main"><div class="li-t">${L("এক সপ্তাহের বেশি ব্যাকআপ নেওয়া হয়নি", "No backup in over a week")}</div></div><span>→</span></a>`);
-    $("#todo", el).innerHTML = todos.length ? `<div class="card"><div class="card-head"><h3>${L("আজকের করণীয়", "Needs your attention")}</h3></div><div class="list">${todos.join("")}</div></div>` : "";
-    $("#kpi", el).innerHTML = `
-      <div class="grid g4 keep2">
-        ${stat(L("আজকের বিক্রি", "Today's sales"), money(salesToday), L("এই মাসে ", "Month: ") + money(salesMonth), "🧾", "green", true)}
-        ${stat(L("আজকের কালেকশন (যাচাইকৃত)", "Today's verified collection"), money(collToday), L("এই মাসে ", "Month: ") + money(collMonth), "💳", "blue")}
-        ${stat(L("মোট বকেয়া (বাজারে)", "Total outstanding"), money(due), `${num(customers)} ${L("কাস্টমার", "customers")}`, "⏳", "amber")}
-        ${stat(L("মোট বিক্রি (শুরু থেকে)", "Total sales (all time)"), money(salesAll), "", "📈", "green")}
-        ${stat(L("সক্রিয় SR", "Active SRs"), num(activeSr), pendingSr ? `${num(pendingSr)} ${L("আবেদন অপেক্ষমাণ", "pending")}` : "", "👥", "blue")}
-        ${stat(L("অপেক্ষমাণ অর্ডার", "Pending orders"), num(pendOrders), "", "🕒", "amber")}
-        ${stat(L("প্রোডাক্ট", "Products"), num(prods.length), low ? `⚠ ${num(low)} ${L("টির স্টক কম", "low")}` : L("স্টক ঠিক আছে", "Stock OK"), "📦", low ? "red" : "green")}
-        ${stat(L("স্টকের মূল্য (ডিলার দামে)", "Stock value (dealer)"), money(stockValue), "", "🏬", "green")}
-      </div>`;
-
-    // চার্ট
     const days = [...Array(14)].map((_, i) => { const d = startOfDay(); d.setDate(d.getDate() - 13 + i); return d; });
     const sales = await Promise.all(days.map((d) => { const e = new Date(d); e.setDate(e.getDate() + 1); return sumQ(query(inv, where("createdAt", ">=", TS(d)), where("createdAt", "<", TS(e))), "total"); }));
     const colls = await Promise.all(days.map((d) => { const e = new Date(d); e.setDate(e.getDate() + 1); return sumQ(query(pay, where("status", "==", "verified"), where("verifiedAt", ">=", TS(d)), where("verifiedAt", "<", TS(e))), "amount"); }));
     chart = await lineChart($("#ch", el), days.map((d) => num(`${d.getDate()}/${d.getMonth() + 1}`)), [{ label: L("বিক্রি", "Sales"), data: sales }, { label: L("কালেকশন", "Collection"), data: colls }]);
+  } catch (e) { console.warn(e); }
 
-    // SR পারফরম্যান্স
-    const srs = await getActiveSRs();
-    const perf = await Promise.all(srs.map(async (u) => ({
-      u, s: await sumQ(query(inv, where("srId", "==", u.id), where("createdAt", ">=", TS(month))), "total"),
-      c: await sumQ(query(pay, where("srId", "==", u.id), where("status", "==", "verified"), where("verifiedAt", ">=", TS(month))), "amount"),
-    })));
-    perf.sort((a, b) => b.s - a.s);
-    const max = Math.max(1, ...perf.map((x) => x.s));
-    $("#srperf", el).innerHTML = perf.length ? `<div class="list">${perf.map((x) => `<a class="li click" href="#/srs/${x.u.id}" style="padding:9px 10px">${avatar(x.u)}<div class="li-main"><div class="li-t">${esc(x.u.name)}</div>
-      <div style="height:6px;background:var(--line-2);border-radius:4px;margin:4px 0"><div style="height:100%;width:${(x.s / max) * 100}%;background:var(--brand);border-radius:4px"></div></div>
-      <div class="li-s">${L("বিক্রি", "Sales")} ${money(x.s)} · ${L("কালেকশন", "Coll.")} ${money(x.c)}${x.u.target ? ` · ${Math.round((x.s / x.u.target) * 100)}% ${L("টার্গেট", "target")}` : ""}</div></div></a>`).join("")}</div>` : empty(L("সক্রিয় SR নেই", "No active SRs"), "👥");
-
+  // সাম্প্রতিক তালিকা
+  try {
     const [ri, rp] = await Promise.all([
       getDocs(query(inv, orderBy("createdAt", "desc"), limit(6))),
       getDocs(query(pay, where("status", "==", "verified"), orderBy("verifiedAt", "desc"), limit(6))),
     ]);
     $("#rinv", el).innerHTML = ri.empty ? empty(L("এখনও কোনো ইনভয়েস নেই", "No invoices yet"), "📄") : `<div class="list">${ri.docs.map((d) => { const x = d.data(); return `<a class="li click" href="#/invoices/${d.id}"><div class="li-main"><div class="li-t">${esc(x.customer?.shopName)}</div><div class="li-s">${esc(x.no)} · ${esc(x.srName)} · ${fmtDate(x.createdAt)}</div></div><b>${money(x.total)}</b></a>`; }).join("")}</div>`;
     $("#rpay", el).innerHTML = rp.empty ? empty(L("এখনও কোনো কালেকশন নেই", "No collections yet"), "💳") : `<div class="list">${rp.docs.map((d) => { const x = d.data(); return `<div class="li"><div class="li-main"><div class="li-t">${esc(x.customerName)}</div><div class="li-s">${esc(x.srName)} · ${fmtDate(x.verifiedAt)}</div></div><b style="color:var(--green)">${money(x.amount)}</b></div>`; }).join("")}</div>`;
-  } catch (e) {
-    console.error(e);
-    $("#kpi", el).innerHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(e))}${e.code === "failed-precondition" ? `<br><span class="small">${L("README-এর \"ইনডেক্স\" ধাপটি করুন (firebase deploy --only firestore:indexes)।", "Deploy Firestore indexes as in README.")}</span>` : ""}</div>`;
-  }
+  } catch (e) { console.warn(e); }
 
   $("#terr-btn", el).onclick = async () => {
     $("#terr", el).innerHTML = skeleton(2);
@@ -137,10 +193,12 @@ async function adminDash({ el }) {
 // ===================== SR =====================
 async function srDash({ el }) {
   const p = store.profile, uid = store.user.uid;
-  const today = startOfDay(), month = startOfMonth();
+  const month = startOfMonth();
   el.innerHTML = `
     <div class="page-head"><div><h1>${greet()}, ${esc(firstName(p.name))} 👋</h1><div class="muted small">📍 ${esc((p.areaNames || []).join(", ") || L("এলাকা দেওয়া হয়নি", "No area assigned"))}</div></div></div>
     <div class="card mb" id="duty"></div>
+    ${rangeBar("month")}
+    <div class="period-note muted small mb" id="pnote"></div>
     <div id="kpi">${skeleton(2)}</div>
     <div class="grid g2 mt">
       <div class="card"><div class="card-head"><h3>${L("দ্রুত কাজ", "Quick actions")}</h3></div><div class="grid g2 keep2">
@@ -148,6 +206,9 @@ async function srDash({ el }) {
         <a class="btn btn-ghost" href="#/customers">🏪 ${L("আমার দোকান", "My shops")}</a><a class="btn btn-ghost" href="#/products">📦 ${L("স্টক দেখুন", "Stock")}</a></div></div>
       <div class="card"><div class="card-head"><h3>${L("সাম্প্রতিক লেনদেন", "Recent activity")}</h3></div><div id="recent">${skeleton(3)}</div></div>
     </div>`;
+
+  // ডিউটি/লোকেশন (স্বচ্ছ — SR নিজে দেখে ও বন্ধ করতে পারে)
+  const { startDuty, stopDuty, onDuty } = await import("../app.js");
   const paintDuty = () => {
     const on = onDuty();
     $("#duty", el).innerHTML = `<div class="row-between"><div><b>${on ? "🟢 " + L("কাজ চলছে — লোকেশন অফিসে শেয়ার হচ্ছে", "On duty — location shared with office") : "⚪ " + L("লোকেশন বন্ধ আছে", "Location off")}</b>
@@ -156,36 +217,59 @@ async function srDash({ el }) {
     $("#duty-btn", el).onclick = async () => { if (onDuty()) await stopDuty(true); else startDuty(); setTimeout(paintDuty, 300); };
   };
   paintDuty();
+
+  const inv = collection(db, "invoices"), pay = collection(db, "payments");
+  const mine = where("srId", "==", uid);
+
+  // স্ন্যাপশট (পরিসর-নিরপেক্ষ): আমার দোকানের বকেয়া, হাতে নগদ, জমা
+  let snapHTML = skeleton(1);
+  (async () => {
+    try {
+      const [due, nCust, depSnap] = await Promise.all([
+        sumQ(query(collection(db, "customers"), where("assignedSrId", "==", uid)), "balance"),
+        cntQ(query(collection(db, "customers"), where("assignedSrId", "==", uid))),
+        getDocs(query(collection(db, "deposits"), where("srId", "==", uid))),
+      ]);
+      const deposited = depSnap.docs.reduce((s, d) => s + (d.data().amount || 0), 0);
+      snapHTML = `
+        <div class="kpi-sec-ttl">${L("আমার বর্তমান অবস্থা", "My current status")}</div>
+        <div class="grid g4 keep2">
+          ${stat(L("আমার বাজারে বকেয়া", "Market due (my shops)"), money(due), `${num(nCust)} ${L("দোকান", "shops")}`, "⏳", "amber", true)}
+          ${stat(L("হাতে নগদ (জমা দিতে হবে)", "Cash in hand"), money(p.cashInHand || 0), L("অফিসে জমা দিন", "deposit at office"), "💰", "amber")}
+          ${stat(L("কোম্পানিতে জমা দিয়েছি", "Deposited to company"), money(deposited), "", "🏦", "green")}
+          ${stat(L("বেতন (সর্বশেষ মাস)", "Salary (set)"), p.salary ? money(p.salary) : "—", { fixed: L("নির্দিষ্ট", "Fixed"), commission: L("শুধু কমিশন", "Commission"), both: L("বেতন + কমিশন", "Salary + comm.") }[p.salaryType] || "", "🪪", "blue")}
+        </div>`;
+      paint();
+    } catch (e) { console.warn(e); snapHTML = ""; paint(); }
+  })();
+
+  let periodHTML = skeleton(1);
+  const loadPeriod = async (r) => {
+    $("#pnote", el).innerHTML = `📅 ${L("দেখাচ্ছে", "Showing")}: <b>${esc(r.label)}</b>`;
+    periodHTML = skeleton(1); paint();
+    try {
+      const invW = rangeWheres("createdAt", r), payW = rangeWheres("verifiedAt", r);
+      const [s, c, n] = await Promise.all([
+        sumQ(query(inv, mine, ...invW), "total"),
+        sumQ(query(pay, mine, where("status", "==", "verified"), ...payW), "amount"),
+        cntQ(query(inv, mine, ...invW)),
+      ]);
+      const comm = (p.commissionBasis === "sales" ? s : c) * (Number(p.commissionRate) || 0) / 100;
+      periodHTML = `
+        <div class="kpi-sec-ttl">${L("এই পরিসরে", "In this range")} · ${esc(r.label)}</div>
+        <div class="grid g4 keep2">
+          ${stat(L("আমার বিক্রি", "My sales"), money(s), `${num(n)} ${L("ইনভয়েস", "invoices")}`, "🧾", "green", true)}
+          ${stat(L("আমার কালেকশন", "My collection"), money(c), "", "💳", "blue", true)}
+          ${stat(L("আনুমানিক কমিশন", "Est. commission"), money(comm), `${num(p.commissionRate || 0)}%`, "★", "green")}
+        </div>`;
+      paint();
+    } catch (e) { console.warn(e); periodHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(e))}</div>`; paint(); }
+  };
+  const paint = () => { const k = $("#kpi", el); if (k) k.innerHTML = periodHTML + `<div class="mt"></div>` + snapHTML; };
+  const apply = wireRangeBar(el, loadPeriod, { sel: "month" });
+  apply && apply();
+
   try {
-    const inv = collection(db, "invoices"), pay = collection(db, "payments");
-    const mine = where("srId", "==", uid);
-    const [sToday, sMonth, cToday, cMonth, due, nCust, pendOrd, depSnap] = await Promise.all([
-      sumQ(query(inv, mine, where("createdAt", ">=", TS(today))), "total"),
-      sumQ(query(inv, mine, where("createdAt", ">=", TS(month))), "total"),
-      sumQ(query(pay, mine, where("status", "==", "verified"), where("verifiedAt", ">=", TS(today))), "amount"),
-      sumQ(query(pay, mine, where("status", "==", "verified"), where("verifiedAt", ">=", TS(month))), "amount"),
-      sumQ(query(collection(db, "customers"), where("assignedSrId", "==", uid)), "balance"),
-      cntQ(query(collection(db, "customers"), where("assignedSrId", "==", uid))),
-      cntQ(query(collection(db, "orders"), mine, where("status", "==", "pending"))),
-      getDocs(query(collection(db, "deposits"), where("srId", "==", uid))),
-    ]);
-    const deposited = depSnap.docs.reduce((s, d) => s + (d.data().amount || 0), 0);
-    const comm = (p.commissionBasis === "sales" ? sMonth : cMonth) * (Number(p.commissionRate) || 0) / 100;
-    const tgt = Number(p.target) || 0;
-    $("#kpi", el).innerHTML = `
-      ${tgt ? `<div class="card mb"><div class="row-between"><b>${L("মাসিক টার্গেট", "Monthly target")}</b><span>${money(sMonth)} / ${money(tgt)}</span></div>
-        <div style="height:10px;background:var(--line-2);border-radius:6px;margin-top:8px;overflow:hidden"><div style="height:100%;width:${Math.min(100, (sMonth / tgt) * 100)}%;background:linear-gradient(90deg,var(--brand),#16a06f);border-radius:6px;transition:width 1s"></div></div>
-        <div class="small muted mt">${num(Math.round((sMonth / tgt) * 100))}% ${L("অর্জিত", "achieved")}</div></div>` : ""}
-      <div class="grid g4 keep2">
-        ${stat(L("আজকের বিক্রি", "Today's sales"), money(sToday), L("এই মাসে ", "Month: ") + money(sMonth), "🧾", "green", true)}
-        ${stat(L("আজকের কালেকশন", "Today's collection"), money(cToday), L("এই মাসে ", "Month: ") + money(cMonth), "💳", "blue")}
-        ${stat(L("আমার দোকানের মোট বকেয়া", "Outstanding (my shops)"), money(due), `${num(nCust)} ${L("টি দোকান", "shops")}`, "⏳", "amber")}
-        ${stat(L("হাতে নগদ (জমা দিতে হবে)", "Cash in hand"), money(p.cashInHand || 0), L("কোম্পানিতে জমা দিন", "deposit at office"), "💰", "amber")}
-        ${stat(L("কোম্পানিতে জমা দিয়েছি", "Deposited to company"), money(deposited), "", "🏦", "green")}
-        ${stat(L("এই মাসের আনুমানিক কমিশন", "Est. commission (month)"), money(comm), `${num(p.commissionRate || 0)}%`, "★", "green")}
-        ${stat(L("অপেক্ষমাণ অর্ডার", "Pending orders"), num(pendOrd), "", "🕒", "blue")}
-        ${stat(L("বেতন", "Salary"), p.salary ? money(p.salary) : "—", { fixed: L("নির্দিষ্ট", "Fixed"), commission: L("শুধু কমিশন", "Commission"), both: L("বেতন + কমিশন", "Salary + comm.") }[p.salaryType] || "", "🪪", "blue")}
-      </div>`;
     const [ro, rp] = await Promise.all([
       getDocs(query(collection(db, "orders"), mine, orderBy("createdAt", "desc"), limit(5))),
       getDocs(query(pay, mine, orderBy("createdAt", "desc"), limit(5))),
@@ -195,8 +279,5 @@ async function srDash({ el }) {
       ...rp.docs.map((d) => ({ t: d.data().createdAt?.seconds || 0, h: `<div class="li"><span>💳</span><div class="li-main"><div class="li-t">${esc(d.data().customerName)}</div><div class="li-s">${fmtDate(d.data().createdAt, true)}</div></div><div class="right"><b>${money(d.data().amount)}</b><div>${statusBadge(d.data().status)}</div></div></div>` })),
     ].sort((a, b) => b.t - a.t).slice(0, 8);
     $("#recent", el).innerHTML = items.length ? `<div class="list">${items.map((x) => x.h).join("")}</div>` : empty(L("এখনও কিছু নেই — প্রথম অর্ডারটি নিন!", "Nothing yet — take your first order!"), "🚀");
-  } catch (e) {
-    console.error(e);
-    $("#kpi", el).innerHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(e))}</div>`;
-  }
+  } catch (e) { console.warn(e); }
 }

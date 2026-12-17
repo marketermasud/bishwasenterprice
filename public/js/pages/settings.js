@@ -18,10 +18,21 @@ export default function render({ el, setTitle, qs }) {
     if (tab === "biz") body = `
       <div class="card">
         <div class="card-head"><h3>${L("লোগো", "Logo")}</h3></div>
-        <div class="row"><span id="logo-prev">${logoHTML(72)}</span>
-          <label class="btn btn-ghost" for="logo-in">${L("লোগো আপলোড", "Upload logo")}</label><input type="file" id="logo-in" accept="image/*" hidden>
-          ${store.logo ? `<button class="btn btn-ghost" id="logo-rm">${L("সরান", "Remove")}</button>` : ""}</div>
-        <div class="hint mt">${L("PNG (স্বচ্ছ ব্যাকগ্রাউন্ড) ভালো। নিজে থেকে ছোট হয়ে সব পাতায় ও ইনভয়েসে বসে যাবে।", "Transparent PNG works best. It updates everywhere instantly.")}</div>
+        <div class="grid g2">
+          <div>
+            <div class="small muted mb">${L("অ্যাপ / ব্র্যান্ড লোগো — সব পাতায়", "App / brand logo — everywhere")}</div>
+            <div class="row"><span id="logo-prev">${logoHTML(64)}</span>
+              <label class="btn btn-ghost btn-sm" for="logo-in">${L("আপলোড", "Upload")}</label><input type="file" id="logo-in" accept="image/*" hidden>
+              ${store.logo ? `<button class="btn btn-ghost btn-sm" id="logo-rm">${L("সরান", "Remove")}</button>` : ""}</div>
+          </div>
+          <div>
+            <div class="small muted mb">${L("ইনভয়েস লোগো — শুধু ইনভয়েসে; সব SR-এর কাছে অটো যায়", "Invoice logo — invoices only; auto-syncs to all SRs")}</div>
+            <div class="row"><span id="inv-logo-prev">${store.invoiceLogo ? `<img class="logo-img" src="${store.invoiceLogo}" alt="" style="width:64px;height:64px;object-fit:contain">` : `<span class="logo-mark" style="width:64px;height:64px;font-size:26px">🧾</span>`}</span>
+              <label class="btn btn-ghost btn-sm" for="inv-logo-in">${L("আপলোড", "Upload")}</label><input type="file" id="inv-logo-in" accept="image/*" hidden>
+              ${store.invoiceLogo ? `<button class="btn btn-ghost btn-sm" id="inv-logo-rm">${L("সরান", "Remove")}</button>` : ""}</div>
+          </div>
+        </div>
+        <div class="hint mt">${L("PNG (স্বচ্ছ ব্যাকগ্রাউন্ড) ভালো। ইনভয়েস লোগো না দিলে অ্যাপ লোগোই ইনভয়েসে বসবে। সব সাথে সাথে সবার কাছে আপডেট হয়।", "Transparent PNG works best. If no invoice logo is set, the app logo is used on invoices. Everything updates for everyone instantly.")}</div>
       </div>
       <div class="card mt"><div class="card-head"><h3>${L("ব্যবসার তথ্য", "Business profile")}</h3></div>
         <div class="grid g2">${f("nameBn", L("ব্যবসার নাম (বাংলা)", "Business name (Bangla)"))}${f("nameEn", L("ব্যবসার নাম (English)", "Business name (English)"))}</div>
@@ -74,12 +85,22 @@ export default function render({ el, setTitle, qs }) {
     if (li) li.onchange = async () => {
       try {
         const data = await compressImage(li.files[0], { size: 320, square: false, maxKB: 90 });
-        await setDoc(doc(db, "settings", "logo"), { data, updatedAt: serverTimestamp() });
+        await setDoc(doc(db, "settings", "logo"), { data, updatedAt: serverTimestamp() }, { merge: true });
         await audit("settings.logo", "logo"); toast(L("লোগো আপডেট হয়েছে", "Logo updated")); paint();
       } catch (e) { toast(errMsg(e), "err"); }
     };
     const lr = $("#logo-rm", el);
-    if (lr) lr.onclick = async () => { await setDoc(doc(db, "settings", "logo"), { data: null }); toast(L("লোগো সরানো হয়েছে", "Logo removed")); paint(); };
+    if (lr) lr.onclick = async () => { await setDoc(doc(db, "settings", "logo"), { data: null }, { merge: true }); toast(L("লোগো সরানো হয়েছে", "Logo removed")); paint(); };
+    const ili = $("#inv-logo-in", el);
+    if (ili) ili.onchange = async () => {
+      try {
+        const invoice = await compressImage(ili.files[0], { size: 320, square: false, maxKB: 90 });
+        await setDoc(doc(db, "settings", "logo"), { invoice, invoiceUpdatedAt: serverTimestamp() }, { merge: true });
+        await audit("settings.logo", "invoice-logo"); toast(L("ইনভয়েস লোগো আপডেট হয়েছে", "Invoice logo updated")); paint();
+      } catch (e) { toast(errMsg(e), "err"); }
+    };
+    const ilr = $("#inv-logo-rm", el);
+    if (ilr) ilr.onclick = async () => { await setDoc(doc(db, "settings", "logo"), { invoice: null }, { merge: true }); toast(L("ইনভয়েস লোগো সরানো হয়েছে", "Invoice logo removed")); paint(); };
     const bk = $("#backup", el);
     if (bk) bk.onclick = () => withBusy(bk, async () => {
       const out = { exportedAt: new Date().toISOString(), app: "bishwas-erp", collections: {} };
