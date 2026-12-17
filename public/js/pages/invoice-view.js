@@ -18,7 +18,7 @@ export default async function render({ el, params, setTitle }) {
   setTitle(inv.no);
   const url = publicInvoiceUrl(inv.token);
   let qr = null; try { qr = await qrDataURL(url); } catch {}
-  const html = () => invoiceSheetHTML(inv, { logo: store.logo, qr, verifyUrl: url });
+  const html = () => invoiceSheetHTML(inv, { logo: store.invoiceLogo || store.logo, qr, verifyUrl: url });
   const fname = `${inv.no}-${(inv.customer?.shopName || "").replace(/[^\p{L}\p{N}]+/gu, "_").slice(0, 30)}.pdf`;
 
   el.innerHTML = pageHead(esc(inv.no), `${esc(inv.customer?.shopName || "")} · ${fmtDate(inv.createdAt, true)} · ${money(inv.total)}`, "") + `
