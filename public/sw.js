@@ -1,6 +1,6 @@
 // সার্ভিস ওয়ার্কার: অ্যাপের ফাইল ফোনে রেখে দেয় যাতে দুর্বল নেটেও দ্রুত খোলে।
 // টাকা-পয়সার কোনো ডাটা এখানে ক্যাশ হয় না — সেগুলো সবসময় Firebase সার্ভার নিশ্চিত করে।
-const VERSION = "be-v1.0.9";
+const VERSION = "be-v1.0.10";
 const SHELL = [
   "/", "/index.html", "/invoice.html", "/manifest.json",
   "/css/fonts.css", "/css/app.css", "/css/invoice.css",
@@ -28,7 +28,8 @@ self.addEventListener("fetch", (e) => {
   // HTML ও JS: আগে নেটওয়ার্ক (সবসময় নতুন ভার্সন), না পেলে ক্যাশ
   const networkFirst = req.mode === "navigate" || url.pathname.endsWith(".js") || url.pathname.endsWith(".html") || url.pathname.endsWith(".css");
   if (networkFirst && !isSdk) {
-    e.respondWith(fetch(req).then((res) => {
+    // HTTP ক্যাশ বাইপাস করে সবসময় সার্ভার থেকে নতুন ফাইল আনে (deploy-এর পর বাসি কোড আটকায়)
+    e.respondWith(fetch(req, { cache: "no-store" }).then((res) => {
       if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
       return res;
     }).catch(() => caches.match(req).then((r) => r || (req.mode === "navigate" ? caches.match("/index.html") : Response.error()))));
