@@ -39,34 +39,24 @@ export function bindAuthShell(el, rerender) {
 }
 
 export default function render({ el, go }) {
-  let mode = "sr";
   let unsub = null;
   const paint = () => {
     if (unsub) unsub();
     el.innerHTML = authShell(`
       <h1 style="margin-bottom:4px">${L("স্বাগতম 👋", "Welcome 👋")}</h1>
       <p class="muted">${L("আপনার অ্যাকাউন্টে লগইন করুন", "Sign in to your account")}</p>
-      <div class="seg" role="tablist">
-        <button class="${mode === "sr" ? "on" : ""}" data-m="sr">${L("SR", "SR")}</button>
-        <button class="${mode === "customer" ? "on" : ""}" data-m="customer">${L("কাস্টমার", "Customer")}</button>
-        <button class="${mode === "admin" ? "on" : ""}" data-m="admin">${L("Super Admin", "Super Admin")}</button>
-      </div>
       <form id="lf" autocomplete="on">
         <div class="field"><label for="em">${L("ইমেইল", "Email")}</label><input class="input" id="em" type="email" autocomplete="username" required></div>
         <div class="field"><label for="pw">${L("পাসওয়ার্ড", "Password")}</label>
           <div style="position:relative"><input class="input" id="pw" type="password" autocomplete="current-password" required minlength="6">
           <button type="button" class="icon-btn" id="pw-eye" style="position:absolute;right:3px;top:3px" aria-label="show">👁</button></div></div>
         <div class="row-between mb"><span></span><a href="javascript:void 0" id="forgot" class="small">${L("পাসওয়ার্ড ভুলে গেছেন?", "Forgot password?")}</a></div>
-        <button class="btn btn-primary btn-block" id="lbtn" type="submit">${mode === "admin" ? L("Super Admin হিসেবে লগইন", "Sign in as Super Admin") : L("লগইন", "Sign in")}</button>
+        <button class="btn btn-primary btn-block" id="lbtn" type="submit">${L("লগইন", "Sign in")}</button>
       </form>
-      ${mode === "sr" ? `<div class="divider"></div>
-      <p class="center" style="margin:0">${L("অ্যাকাউন্ট নেই?", "Don't have an account?")} <a href="#/register" style="font-weight:700">${L("SR অ্যাকাউন্ট তৈরি করুন", "Create SR account")}</a></p>` :
-      mode === "customer" ? `<div class="divider"></div>
-      <p class="center" style="margin:0">${L("অ্যাকাউন্ট নেই?", "Don't have an account?")} <a href="#/register-customer" style="font-weight:700">${L("কাস্টমার অ্যাকাউন্ট তৈরি করুন", "Create customer account")}</a></p>` :
-      `<p class="small muted center mt">${L("Super Admin অ্যাকাউন্ট পাবলিকভাবে তৈরি করা যায় না।", "Super Admin accounts cannot be created publicly.")}</p>`}
+      <div class="divider"></div>
+      <p class="center" style="margin:0">${L("SR অ্যাকাউন্ট নেই?", "No SR account?")} <a href="#/register" style="font-weight:700">${L("SR অ্যাকাউন্ট তৈরি করুন", "Create SR account")}</a></p>
     `);
     unsub = bindAuthShell(el, paint);
-    el.querySelectorAll("[data-m]").forEach((b) => (b.onclick = () => { mode = b.dataset.m; paint(); }));
     $("#pw-eye", el).onclick = () => { const p = $("#pw", el); p.type = p.type === "password" ? "text" : "password"; };
     $("#forgot", el).onclick = async () => {
       const em = $("#em", el).value.trim();

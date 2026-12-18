@@ -22,7 +22,8 @@ export async function customerFormModal({ onCreated } = {}) {
       <div class="field hide" id="c-wa-box"><label>${L("WhatsApp নম্বর", "WhatsApp number")}</label><input class="input" id="c-wa" type="tel" inputmode="tel" placeholder="01XXXXXXXXX"></div>
       <div class="field"><label>${L("ঠিকানা", "Address")}</label><input class="input" id="c-addr" placeholder="${L("বাজার / রোড / গ্রাম", "Market / road / village")}"></div>
       <div class="grid g2">
-        ${admin ? `<div class="field"><label class="req">${L("দায়িত্বপ্রাপ্ত SR", "Assigned SR")}</label><select class="input" id="c-sr">${opt("", L("— বেছে নিন —", "— choose —"))}${srs.map((s) => opt(s.id, s.name)).join("")}</select></div>` : ""}
+        ${admin ? `<div class="field"><label class="req">${L("দায়িত্বপ্রাপ্ত SR", "Assigned SR")}</label><select class="input" id="c-sr">${opt("", L("— বেছে নিন —", "— choose —"))}${opt("__admin__", L("🏢 সুপার অ্যাডমিন (শুধু আমি, SR ছাড়া)", "🏢 Super Admin only (no SR)"))}${srs.map((s) => opt(s.id, s.name)).join("")}</select>
+          <div class="hint">${L("“সুপার অ্যাডমিন” দিলে কাস্টমারটি শুধু আপনিই দেখবেন — কোনো SR দেখবে না।", "“Super Admin” makes this customer visible only to you — no SR can see it.")}</div></div>` : ""}
         <div class="field"><label class="req">${L("এলাকা", "Area")}</label><select class="input" id="c-area">${myAreas.map((a) => opt(a.id, a.name)).join("")}</select></div>
         <div class="field"><label>${L("ধরন", "Type")}</label><select class="input" id="c-type">${opt("retailer", typeLabel("retailer"), true)}${opt("dealer", typeLabel("dealer"))}${opt("walkin", typeLabel("walkin"))}</select></div>
         <div class="field"><label>${L("বাকির সীমা (৳)", "Credit limit (৳)")}</label><input class="input" id="c-limit" type="number" min="0" value="0"><div class="hint">${L("০ = সীমা নেই", "0 = no limit")}</div></div>
@@ -45,7 +46,11 @@ export async function customerFormModal({ onCreated } = {}) {
     const areaSel = $("#c-area", m.el);
     if (!areaSel.value) return toast(L("এলাকা বেছে নিন", "Choose area"), "err");
     let srId = store.user.uid, srName = p.name;
-    if (admin) { const sel = $("#c-sr", m.el); if (!sel.value) return toast(L("SR বেছে নিন", "Choose SR"), "err"); srId = sel.value; srName = sel.options[sel.selectedIndex].text; }
+    if (admin) {
+      const sel = $("#c-sr", m.el); if (!sel.value) return toast(L("SR বেছে নিন", "Choose SR"), "err");
+      if (sel.value === "__admin__") { srId = store.user.uid; srName = L("সুপার অ্যাডমিন", "Super Admin"); }
+      else { srId = sel.value; srName = sel.options[sel.selectedIndex].text; }
+    }
     let lat = null, lng = null;
     if ($("#c-gps", m.el).checked && navigator.geolocation) {
       try { const pos = await new Promise((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout: 15000 })); lat = pos.coords.latitude; lng = pos.coords.longitude; }
