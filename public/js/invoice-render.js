@@ -103,7 +103,7 @@ export function invoiceSheetHTML(inv, { logo = null, qr = null, verifyUrl = "" }
     <div class="inv-foot">
       ${qr ? `<div class="qr"><img src="${qr}" alt="QR"></div>` : ""}
       <div class="note">${b.invoiceFooter ? `<b>${esc(b.invoiceFooter)}</b><br>` : ""}
-        ${qr ? L("QR স্ক্যান করে এই ইনভয়েস যাচাই করুন", "Scan the QR to verify this invoice") + (verifyUrl ? `<br><span style="font-size:7pt;word-break:break-all">${esc(verifyUrl)}</span>` : "") : ""}
+        ${qr ? L("QR স্ক্যান করে এই ইনভয়েস যাচাই করুন", "Scan the QR to verify this invoice") : ""}
         <br><span style="font-size:7pt">${L("কম্পিউটারে তৈরি ইনভয়েস", "Computer-generated invoice")} · ${esc(inv.no)}</span></div>
     </div>
   </div>`;
@@ -195,6 +195,7 @@ export function thermalReceiptHTML(inv, { logo = null, qr = null, verifyUrl = ""
     ${row(L("তারিখ", "Date"), fmtDate(inv.createdAt, true))}
     ${row(L("ক্রেতা", "Customer"), esc(c.shopName || ""))}
     ${c.mobile ? row(L("মোবাইল", "Mobile"), esc(c.mobile)) : ""}
+    ${(c.address || c.areaName) ? `<div class="r-addr">${L("ঠিকানা", "Address")}: ${esc([c.address, c.areaName].filter(Boolean).join(", "))}</div>` : ""}
     ${inv.srName ? row(L("বিক্রয় প্রতিনিধি", "Sales rep"), esc(inv.srName)) : ""}
     <div class="r-hr"></div>
     ${items}
@@ -212,7 +213,7 @@ export function thermalReceiptHTML(inv, { logo = null, qr = null, verifyUrl = ""
     ${inv.paidNow ? `<div class="r-sub2">✓ ${L("জমা", "Received")} ${money(inv.paidNow)}${inv.payMethod ? " (" + esc(METHOD[inv.payMethod] ? L(...METHOD[inv.payMethod]) : inv.payMethod) + ")" : ""}</div>` : ""}
     ${payLines ? `<div class="r-hr"></div><div class="r-sub2" style="white-space:pre-line">${esc(payLines)}</div>` : ""}
     <div class="r-hr"></div>
-    ${qr ? `<div class="r-c"><img class="r-qr" src="${qr}" alt="QR"></div>${verifyUrl ? `<div class="r-c r-foot" style="word-break:break-all">${esc(verifyUrl)}</div>` : ""}` : ""}
+    ${qr ? `<div class="r-c"><img class="r-qr" src="${qr}" alt="QR"></div><div class="r-c r-foot">${L("QR স্ক্যান করে ইনভয়েস যাচাই করুন", "Scan QR to verify")}</div>` : ""}
     ${b.invoiceFooter ? `<div class="r-c r-foot"><b>${esc(b.invoiceFooter)}</b></div>` : ""}
     <div class="r-c r-foot">${L("ধন্যবাদ — আবার আসবেন", "Thank you — visit again")}</div>
     <div class="r-c r-foot" style="opacity:.75">${esc(inv.no)}</div>
