@@ -109,7 +109,7 @@ async function adminDash({ el }) {
       snapshotHTML = `
         <div class="kpi-sec-ttl">${L("বর্তমান অবস্থা", "Current status")}</div>
         <div class="grid g4 keep2">
-          ${stat(L("স্টকে মালের মূল্য", "Stock value"), money(stockValue), L("ডিলার দামে", "at dealer price"), "🏬", "green", true)}
+          ${stat(L("স্টকে মালের মূল্য", "Stock value"), money(stockValue), L("রিটেইলার দামে", "at retailer price"), "🏬", "green", true)}
           ${stat(L("সেল হয়েছে, কালেকশন বাকি", "Sold — not yet collected"), money(due), `${num(nCust)} ${L("কাস্টমার", "customers")}`, "⏳", "amber", true)}
           ${stat(L("SR-দের হাতে নগদ", "Cash with SRs"), money(srCash), L("জমা দেওয়া বাকি", "pending deposit"), "💰", "amber")}
           ${stat(L("সক্রিয় SR", "Active SRs"), num(activeSr), pendingSr ? `${num(pendingSr)} ${L("আবেদন", "pending")}` : "", "👥", "blue")}
