@@ -9,7 +9,7 @@
   --shadow-sm:0 1px 2px rgba(16,40,30,.06),0 1px 3px rgba(16,40,30,.05);
   --shadow:0 4px 18px rgba(16,40,30,.07),0 1px 3px rgba(16,40,30,.05);
   --shadow-lg:0 18px 50px rgba(16,40,30,.18);
-  --font:"Hind Siliguri","Noto Sans Bengali",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font:"Noto Sans Bengali","Hind Siliguri",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --sidebar:248px; --topbar:62px; --bottom:64px;
   --ease:cubic-bezier(.2,.8,.2,1);
 }
@@ -281,3 +281,68 @@ table.tbl{width:100%;border-collapse:collapse;font-size:.92rem}
 .qty-step .qbtn{width:34px;height:34px;border:1px solid var(--line);background:var(--line-2);border-radius:9px;font-size:1.1rem;font-weight:700;color:var(--ink);cursor:pointer;display:grid;place-items:center}
 .qty-step .qbtn:disabled{opacity:.4;cursor:not-allowed}
 .qty-step .qinp{width:58px;height:34px;text-align:center;border:1px solid var(--line);border-radius:9px;font:inherit;font-weight:600}
+
+/* ======================================================================
+   UI পলিশ — আকর্ষণীয় হোভার, শ্যাডো ও ট{্যাকটাইল ইন্টারঅ্যাকশন (Bootstrap-সদৃশ)
+   ====================================================================== */
+body{text-rendering:optimizeLegibility;line-height:1.6}
+
+/* কার্ড — মসৃণ ট্রানজিশন; ভেতরে ক্লিকযোগ্য কিছু থাকলে হোভারে সামান্য উঠে আসে */
+.card{transition:box-shadow .22s var(--ease),transform .22s var(--ease),border-color .22s}
+
+/* স্ট্যাট টাইল — tone অনুযায়ী বাঁ-দিকে রঙিন accent, হোভারে উঠে আসে */
+.card.stat{border-left:3px solid var(--line)}
+.card.stat:not(.stat-hero):has(.ico-green){border-left-color:var(--green)}
+.card.stat:not(.stat-hero):has(.ico-amber){border-left-color:var(--amber)}
+.card.stat:not(.stat-hero):has(.ico-blue){border-left-color:var(--blue)}
+.card.stat:not(.stat-hero):has(.ico-red){border-left-color:var(--red)}
+.card.stat:hover{transform:translateY(-3px);box-shadow:var(--shadow)}
+.stat-hero{border-left:0}
+.stat-hero:hover{transform:translateY(-3px);box-shadow:0 16px 36px rgba(11,110,79,.34)}
+.card.stat .ico{transition:transform .22s var(--ease)}
+.card.stat:hover .ico{transform:scale(1.1) rotate(-4deg)}
+
+/* বোতাম — হোভারে হালকা উঠে আসা + গাঢ় শ্যাডো (ট{্যাকটাইল) */
+.btn{transition:transform .14s var(--ease),background .2s,box-shadow .2s,border-color .2s}
+.btn:hover:not([disabled]){transform:translateY(-1px)}
+.btn-primary:hover{box-shadow:0 8px 20px rgba(11,110,79,.34)}
+.btn-accent:hover{box-shadow:0 8px 20px rgba(224,161,46,.34)}
+.btn-ghost:hover{box-shadow:var(--shadow-sm)}
+.btn-danger:hover{box-shadow:0 8px 20px rgba(194,54,47,.3)}
+
+/* লিস্ট আইটেম — হোভারে হালকা সবুজ টিন্ট + শ্যাডো */
+.li{transition:border-color .16s,transform .16s,box-shadow .16s,background .16s}
+.li.click:hover{background:var(--brand-50);border-color:var(--brand-100);box-shadow:var(--shadow-sm);transform:translateY(-1px)}
+
+/* সাইডবার নেভ — মসৃণ হোভার, আইকন সামান্য বড় হয় ও মেনু সরে */
+.nav-a{transition:background .18s var(--ease),color .18s,padding-left .18s var(--ease)}
+.nav-a:hover{padding-left:16px}
+.nav-a .i{transition:transform .18s var(--ease)}
+.nav-a:hover .i{transform:scale(1.14)}
+
+/* রেঞ্জ-বার বোতাম হোভার (নির্বাচিত না হলে) */
+.rb-btn{transition:color .15s,background .15s}
+.rb-btn:not(.on):hover{color:var(--ink);background:rgba(255,255,255,.6)}
+
+/* সেগমেন্ট টগল হোভার */
+.seg button:not(.on):hover{color:var(--ink)}
+
+/* ইনপুট ফোকাস রিং */
+.input:focus,select.input:focus,textarea.input:focus{outline:0;border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-50)}
+
+/* টেবিল — stack ভিউ কার্ডে হোভার লিফট */
+.tbl.stack tr{transition:box-shadow .16s var(--ease),transform .16s var(--ease)}
+.tbl.stack tr:hover{box-shadow:var(--shadow);transform:translateY(-1px)}
+
+/* আইকন বোতাম মসৃণ */
+.icon-btn{transition:background .18s,transform .18s,box-shadow .18s}
+.icon-btn:hover{transform:translateY(-1px);box-shadow:var(--shadow-sm)}
+
+/* কুইক-অ্যাকশন বোতাম গ্রিড — হোভারে উঠে আসা (ড্যাশবোর্ড) */
+a.btn-ghost:hover,a.btn-primary:hover,a.btn-accent:hover{text-decoration:none}
+
+/* reduced-motion থাকলে transform হোভার বন্ধ */
+@media (prefers-reduced-motion:reduce){
+  .card.stat:hover,.stat-hero:hover,.li.click:hover,.btn:hover,.tbl.stack tr:hover,.icon-btn:hover{transform:none}
+  .nav-a:hover{padding-left:12px}
+}
