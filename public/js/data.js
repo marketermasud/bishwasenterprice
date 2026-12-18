@@ -404,8 +404,10 @@ export async function rejectReturn(returnId, reason) {
 }
 
 export async function getReturns(customerId) {
-  const s = await getDocs(query(collection(db, "returns"), where("customerId", "==", customerId), orderBy("createdAt", "desc"), limit(100)));
-  return s.docs.map((d) => ({ id: d.id, ...d.data() }));
+  // শুধু customerId equality (auto index) — সাজানো client-side, তাই আলাদা composite index লাগে না
+  const s = await getDocs(query(collection(db, "returns"), where("customerId", "==", customerId), limit(200)));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => ((b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)));
 }
 
 export async function logInvoiceShare(invoiceNo, toNumber) {

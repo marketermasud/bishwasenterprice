@@ -214,7 +214,6 @@ async function adminDash({ el }) {
 // ===================== SR =====================
 async function srDash({ el }) {
   const p = store.profile, uid = store.user.uid;
-  const month = startOfMonth();
   el.innerHTML = `
     <div class="page-head"><div><h1>${greet()}, ${esc(firstName(p.name))} 👋</h1><div class="muted small">📍 ${esc((p.areaNames || []).join(", ") || L("এলাকা দেওয়া হয়নি", "No area assigned"))}</div></div></div>
     <div id="salcard" class="mb"></div>
@@ -228,93 +227,58 @@ async function srDash({ el }) {
       <div class="card"><div class="card-head"><h3>${L("সাম্প্রতিক লেনদেন", "Recent activity")}</h3></div><div id="recent">${skeleton(3)}</div></div>
     </div>`;
 
-  // SR-এর বেতন ও কমিশন — চলতি মাসের হিসাব (বেসিক, অর্জিত কমিশন, পরিশোধ, বাকি)
-  loadSalaryCard(el, p, uid);
+  const toDate = (ts) => ts ? (ts.toDate ? ts.toDate() : new Date((ts.seconds || 0) * 1000)) : null;
+  const inRange = (d, r) => d && (!r.from || d >= r.from) && (!r.to || d < r.to);
 
-  const inv = collection(db, "invoices"), pay = collection(db, "payments");
-  const mine = where("srId", "==", uid);
-
-  // স্ন্যাপশট (পরিসর-নিরপেক্ষ): আমার দোকানের বকেয়া, হাতে নগদ, জমা
-  let snapHTML = skeleton(1);
-  (async () => {
+  // আমার সব ডেটা একবারেই আনি — শুধু srId equality (Firestore নিজে single-field index রাখে; কোনো composite index লাগে না, তাই "ইনডেক্স নেই" ভুল আর আসবে না)
+  let data = null, dataErr = null;
+  const ensureMine = async () => {
+    if (data || dataErr) return;
     try {
-      const [due, nCust, depSnap] = await Promise.all([
-        sumQ(query(collection(db, "customers"), where("assignedSrId", "==", uid)), "balance"),
-        cntQ(query(collection(db, "customers"), where("assignedSrId", "==", uid))),
-        getDocs(query(collection(db, "deposits"), where("srId", "==", uid))),
+      const [invS, payS, depS, custS, salS, ordS] = await Promise.all([
+        getDocs(query(collection(db, "invoices"), where("srId", "==", uid), limit(4000))),
+        getDocs(query(collection(db, "payments"), where("srId", "==", uid), limit(5000))),
+        getDocs(query(collection(db, "deposits"), where("srId", "==", uid), limit(2000))),
+        getDocs(query(collection(db, "customers"), where("assignedSrId", "==", uid), limit(4000))),
+        getDocs(query(collection(db, "salaries"), where("srId", "==", uid), limit(1000))),
+        getDocs(query(collection(db, "orders"), where("srId", "==", uid), limit(4000))),
       ]);
-      const deposited = depSnap.docs.reduce((s, d) => s + (d.data().amount || 0), 0);
-      snapHTML = `
-        <div class="kpi-sec-ttl">${L("আমার বর্তমান অবস্থা", "My current status")}</div>
-        <div class="grid g4 keep2">
-          ${stat(L("আমার বাজারে বকেয়া", "Market due (my shops)"), money(due), `${num(nCust)} ${L("দোকান", "shops")}`, "⏳", "amber", true)}
-          ${stat(L("হাতে নগদ (জমা দিতে হবে)", "Cash in hand"), money(p.cashInHand || 0), L("অফিসে জমা দিন", "deposit at office"), "💰", "amber")}
-          ${stat(L("কোম্পানিতে জমা দিয়েছি", "Deposited to company"), money(deposited), "", "🏦", "green")}
-          ${stat(L("বেতন (সর্বশেষ মাস)", "Salary (set)"), p.salary ? money(p.salary) : "—", { fixed: L("নির্দিষ্ট", "Fixed"), commission: L("শুধু কমিশন", "Commission"), both: L("বেতন + কমিশন", "Salary + comm.") }[p.salaryType] || "", "🪪", "blue")}
-        </div>`;
-      paint();
-    } catch (e) { console.warn(e); snapHTML = ""; paint(); }
-  })();
-
-  let periodHTML = skeleton(1);
-  const loadPeriod = async (r) => {
-    $("#pnote", el).innerHTML = `📅 ${L("দেখাচ্ছে", "Showing")}: <b>${esc(r.label)}</b>`;
-    periodHTML = skeleton(1); paint();
-    try {
-      const invW = rangeWheres("createdAt", r), payW = rangeWheres("verifiedAt", r);
-      const [s, c, n] = await Promise.all([
-        sumQ(query(inv, mine, ...invW), "total"),
-        sumQ(query(pay, mine, where("status", "==", "verified"), ...payW), "amount"),
-        cntQ(query(inv, mine, ...invW)),
-      ]);
-      const comm = (p.commissionBasis === "sales" ? s : c) * (Number(p.commissionRate) || 0) / 100;
-      periodHTML = `
-        <div class="kpi-sec-ttl">${L("এই পরিসরে", "In this range")} · ${esc(r.label)}</div>
-        <div class="grid g4 keep2">
-          ${stat(L("আমার বিক্রি", "My sales"), money(s), `${num(n)} ${L("ইনভয়েস", "invoices")}`, "🧾", "green", true)}
-          ${stat(L("আমার কালেকশন", "My collection"), money(c), "", "💳", "blue", true)}
-          ${stat(L("আনুমানিক কমিশন", "Est. commission"), money(comm), `${num(p.commissionRate || 0)}%`, "★", "green")}
-        </div>`;
-      paint();
-    } catch (e) { console.warn(e); periodHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(e))}</div>`; paint(); }
+      data = {
+        invoices: invS.docs.map((d) => { const x = d.data(); return { ...x, _c: toDate(x.createdAt) }; }),
+        payments: payS.docs.map((d) => { const x = d.data(); return { id: d.id, ...x, _c: toDate(x.createdAt), _v: toDate(x.verifiedAt) }; }),
+        deposits: depS.docs.map((d) => d.data()),
+        customers: custS.docs.map((d) => d.data()),
+        salaries: salS.docs.map((d) => d.data()),
+        orders: ordS.docs.map((d) => ({ id: d.id, ...d.data(), _c: toDate(d.data().createdAt) })),
+      };
+    } catch (e) { console.warn(e); dataErr = e; }
   };
-  const paint = () => { const k = $("#kpi", el); if (k) k.innerHTML = periodHTML + `<div class="mt"></div>` + snapHTML; };
-  const apply = wireRangeBar(el, loadPeriod, { sel: "month" });
-  apply && apply();
 
-  try {
-    const [ro, rp] = await Promise.all([
-      getDocs(query(collection(db, "orders"), mine, orderBy("createdAt", "desc"), limit(5))),
-      getDocs(query(pay, mine, orderBy("createdAt", "desc"), limit(5))),
-    ]);
-    const items = [
-      ...ro.docs.map((d) => ({ t: d.data().createdAt?.seconds || 0, h: `<a class="li click" href="#/orders/${d.id}"><span>🧾</span><div class="li-main"><div class="li-t">${esc(d.data().customerName)}</div><div class="li-s">${fmtDate(d.data().createdAt, true)}</div></div><div class="right"><b>${money(d.data().total)}</b><div>${statusBadge(d.data().status)}</div></div></a>` })),
-      ...rp.docs.map((d) => ({ t: d.data().createdAt?.seconds || 0, h: `<div class="li"><span>💳</span><div class="li-main"><div class="li-t">${esc(d.data().customerName)}</div><div class="li-s">${fmtDate(d.data().createdAt, true)}</div></div><div class="right"><b>${money(d.data().amount)}</b><div>${statusBadge(d.data().status)}</div></div></div>` })),
-    ].sort((a, b) => b.t - a.t).slice(0, 8);
-    $("#recent", el).innerHTML = items.length ? `<div class="list">${items.map((x) => x.h).join("")}</div>` : empty(L("এখনও কিছু নেই — প্রথম অর্ডারটি নিন!", "Nothing yet — take your first order!"), "🚀");
-  } catch (e) { console.warn(e); }
-}
+  let salHTML = skeleton(1), snapHTML = skeleton(1), periodHTML = skeleton(1);
+  const paint = () => { const k = $("#kpi", el); if (k) k.innerHTML = periodHTML + `<div class="mt"></div>` + snapHTML; const sc = $("#salcard", el); if (sc) sc.innerHTML = salHTML; };
 
-// SR নিজের চলতি-মাসের বেতন হিসাব দেখে: বেসিক, অর্জিত কমিশন, এ পর্যন্ত পরিশোধ, ও বাকি
-async function loadSalaryCard(el, p, uid) {
-  const box = $("#salcard", el); if (!box) return;
-  box.innerHTML = `<div class="card">${skeleton(1)}</div>`;
-  const m0 = Timestamp.fromDate(startOfMonth());
-  const monthKey = isoDay().slice(0, 7);
-  const monthName = new Date().toLocaleDateString(getLang() === "en" ? "en-US" : "bn-BD", { month: "long", year: "numeric" });
-  try {
-    const [sales, coll, paid] = await Promise.all([
-      sumQ(query(collection(db, "invoices"), where("srId", "==", uid), where("createdAt", ">=", m0)), "total"),
-      sumQ(query(collection(db, "payments"), where("srId", "==", uid), where("status", "==", "verified"), where("verifiedAt", ">=", m0)), "amount"),
-      salaryPaidForMonth(uid, monthKey),
-    ]);
+  await ensureMine();
+  if (dataErr) {
+    salHTML = ""; snapHTML = `<div class="notice notice-red">⚠ ${esc(errMsg(dataErr))}</div>`;
+    periodHTML = ""; paint();
+    return;
+  }
+
+  // ---- বেতন কার্ড (চলতি মাস) ----
+  {
+    const monthKey = isoDay().slice(0, 7);
+    const monthName = new Date().toLocaleDateString(getLang() === "en" ? "en-US" : "bn-BD", { month: "long", year: "numeric" });
+    const m0 = startOfMonth();
+    const sales = round2(data.invoices.filter((x) => x._c && x._c >= m0).reduce((a, x) => a + (x.total || 0), 0));
+    const coll = round2(data.payments.filter((x) => x.status === "verified" && x._v && x._v >= m0).reduce((a, x) => a + (x.amount || 0), 0));
+    const paid = round2(data.salaries.filter((x) => (x.forMonth || "") === monthKey).reduce((a, x) => a + (x.amount || 0), 0));
     const type = p.salaryType || "both";
     const basic = type === "commission" ? 0 : (Number(p.salary) || 0);
     const comm = commissionFor(p, sales, coll);
     const due = round2(basic + comm);
     const remaining = round2(due - paid);
     const basisTxt = { sales: L("বিক্রির উপর", "on sales"), both: L("বিক্রি ও কালেকশন দুটোতেই", "on sales & collections") }[p.commissionBasis] || L("কালেকশনের উপর", "on collections");
-    box.innerHTML = `<div class="card">
+    salHTML = `<div class="card">
       <div class="card-head"><h3>💵 ${L("আমার বেতন", "My salary")} · ${esc(monthName)}</h3>
         ${remaining > 0 ? `<span class="badge badge-amber">${L("বাকি", "Due")} ${money(remaining)}</span>` : paid > 0 ? `<span class="badge badge-green">${L("পরিশোধিত", "Paid up")}</span>` : ""}</div>
       <div class="grid g4 keep2">
@@ -327,8 +291,47 @@ async function loadSalaryCard(el, p, uid) {
         `মোট প্রাপ্য = বেসিক ৳${num(money(basic, false))} + কমিশন ৳${num(money(comm, false))} = ৳${num(money(due, false))}। এ পর্যন্ত পেয়েছেন ৳${num(money(paid, false))}, বাকি ৳${num(money(remaining < 0 ? 0 : remaining, false))}। বিক্রি বা কালেকশন বাড়লে কমিশনও বাড়বে।`,
         `Total due = basic ৳${num(money(basic, false))} + commission ৳${num(money(comm, false))} = ৳${num(money(due, false))}. Received ৳${num(money(paid, false))} so far, ৳${num(money(remaining < 0 ? 0 : remaining, false))} remaining. Commission grows as your sales or collections grow.`)}</div>
     </div>`;
-  } catch (e) {
-    console.warn(e);
-    box.innerHTML = `<div class="card"><div class="notice notice-amber small">${esc(errMsg(e))}</div></div>`;
   }
+
+  // ---- স্ন্যাপশট (পরিসর-নিরপেক্ষ) ----
+  {
+    const marketDue = round2(data.customers.reduce((a, c) => a + (c.balance || 0), 0));
+    const deposited = round2(data.deposits.reduce((a, d) => a + (d.amount || 0), 0));
+    snapHTML = `
+      <div class="kpi-sec-ttl">${L("আমার বর্তমান অবস্থা", "My current status")}</div>
+      <div class="grid g4 keep2">
+        ${stat(L("আমার বাজারে বকেয়া", "Market due (my shops)"), money(marketDue), `${num(data.customers.length)} ${L("দোকান", "shops")}`, "⏳", "amber", true)}
+        ${stat(L("হাতে নগদ (জমা দিতে হবে)", "Cash in hand"), money(p.cashInHand || 0), L("অফিসে জমা দিন", "deposit at office"), "💰", "amber")}
+        ${stat(L("কোম্পানিতে জমা দিয়েছি", "Deposited to company"), money(deposited), "", "🏦", "green")}
+        ${stat(L("কাস্টমার", "Customers"), num(data.customers.length), L("আমার দোকান", "my shops"), "🏪", "blue")}
+      </div>`;
+  }
+
+  // ---- পরিসর-চালিত (client-side ফিল্টার) ----
+  const loadPeriod = (r) => {
+    $("#pnote", el).innerHTML = `📅 ${L("দেখাচ্ছে", "Showing")}: <b>${esc(r.label)}</b>`;
+    const invR = data.invoices.filter((x) => inRange(x._c, r));
+    const payR = data.payments.filter((x) => x.status === "verified" && inRange(x._v, r));
+    const s = round2(invR.reduce((a, x) => a + (x.total || 0), 0));
+    const c = round2(payR.reduce((a, x) => a + (x.amount || 0), 0));
+    const comm = commissionFor(p, s, c);
+    periodHTML = `
+      <div class="kpi-sec-ttl">${L("এই পরিসরে", "In this range")} · ${esc(r.label)}</div>
+      <div class="grid g4 keep2">
+        ${stat(L("আমার বিক্রি", "My sales"), money(s), `${num(invR.length)} ${L("ইনভয়েস", "invoices")}`, "🧾", "green", true)}
+        ${stat(L("আমার কালেকশন", "My collection"), money(c), "", "💳", "blue", true)}
+        ${stat(L("আনুমানিক কমিশন", "Est. commission"), money(comm), `${num(p.commissionRate || 0)}%`, "★", "green")}
+      </div>`;
+    paint();
+  };
+  const apply = wireRangeBar(el, loadPeriod, { sel: "month" });
+  apply && apply();
+  paint();
+
+  // ---- সাম্প্রতিক লেনদেন (client-side সাজানো) ----
+  const recent = [
+    ...data.orders.map((o) => ({ t: o._c ? o._c.getTime() : 0, h: `<a class="li click" href="#/orders/${o.id}"><span>🧾</span><div class="li-main"><div class="li-t">${esc(o.customerName)}</div><div class="li-s">${fmtDate(o.createdAt, true)}</div></div><div class="right"><b>${money(o.total)}</b><div>${statusBadge(o.status)}</div></div></a>` })),
+    ...data.payments.map((x) => ({ t: x._c ? x._c.getTime() : 0, h: `<div class="li"><span>💳</span><div class="li-main"><div class="li-t">${esc(x.customerName)}</div><div class="li-s">${fmtDate(x.createdAt, true)}</div></div><div class="right"><b>${money(x.amount)}</b><div>${statusBadge(x.status)}</div></div></div>` })),
+  ].sort((a, b) => b.t - a.t).slice(0, 8);
+  $("#recent", el).innerHTML = recent.length ? `<div class="list">${recent.map((x) => x.h).join("")}</div>` : empty(L("এখনও কিছু নেই — প্রথম অর্ডারটি নিন!", "Nothing yet — take your first order!"), "🚀");
 }

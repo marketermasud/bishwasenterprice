@@ -42,8 +42,7 @@ export default async function render({ el }) {
       <div class="grid g2">${f("emergencyName", L("জরুরি যোগাযোগ (নাম)", "Emergency contact name"))}${f("emergencyPhone", L("জরুরি যোগাযোগ (মোবাইল)", "Emergency phone"), "tel")}</div>`;
     if (step === 3) body = `
       ${f("email", L("ইমেইল (লগইনের জন্য)", "Email (for login)"), "email", true, 'autocomplete="username"')}
-      <div class="grid g2">${f("password", L("পাসওয়ার্ড", "Password"), "password", true, 'minlength="6" autocomplete="new-password"')}${f("password2", L("আবার পাসওয়ার্ড", "Confirm password"), "password", true, 'minlength="6" autocomplete="new-password"')}</div>
-      <label class="check mb"><input type="checkbox" id="agree"> ${L("আমি নিশ্চিত করছি যে উপরের সব তথ্য সঠিক এবং কাজের সময় লোকেশন অফিসের সাথে শেয়ার করতে সম্মত।", "I confirm the details above are correct and agree to share my work-time location with the office.")}</label>`;
+      <div class="grid g2">${f("password", L("পাসওয়ার্ড", "Password"), "password", true, 'minlength="6" autocomplete="new-password"')}${f("password2", L("আবার পাসওয়ার্ড", "Confirm password"), "password", true, 'minlength="6" autocomplete="new-password"')}</div>`;
 
     el.innerHTML = authShell(`
       <a href="#/login" class="small">← ${L("লগইনে ফিরুন", "Back to login")}</a>
@@ -76,7 +75,6 @@ export default async function render({ el }) {
       if (!/^\S+@\S+\.\S+$/.test(data.email || "")) return toast(L("সঠিক ইমেইল দিন", "Enter a valid email"), "err");
       if ((data.password || "").length < 6) return toast(L("পাসওয়ার্ড কমপক্ষে ৬ অক্ষর", "Password min 6 chars"), "err");
       if (data.password !== data.password2) return toast(L("দুইটি পাসওয়ার্ড মিলছে না", "Passwords do not match"), "err");
-      if (!$("#agree", el).checked) return toast(L("সম্মতির ঘরে টিক দিন", "Please tick the agreement"), "err");
       const b = $("#next", el); b.disabled = true; b.innerHTML = `<span class="spinner"></span>`;
       window.__holdRoute = true;
       try {

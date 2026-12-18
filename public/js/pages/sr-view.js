@@ -1,4 +1,4 @@
-import { db, doc, onSnapshot, updateDoc, serverTimestamp, collection, query, where, getAggregateFromServer, sum, getCountFromServer, Timestamp } from "../firebase.js";
+import { db, doc, onSnapshot, updateDoc, serverTimestamp, collection, query, where, getDocs, limit, Timestamp } from "../firebase.js";
 import { store } from "../store.js";
 import { L, esc, $, $$, fmtDate, statusBadge, money, num, qtyFmt, toast, errMsg, openModal, confirmBox, startOfMonth, isoDay, normalizeBDMobile } from "../utils.js";
 import { pageHead, kv, avatar, stat, withBusy, opt, empty, skeleton } from "../ui.js";
@@ -13,19 +13,22 @@ export default function render({ el, params, setTitle, go }) {
   async function loadStats() {
     const box = $("#sr-stats", el); if (!box) return;
     try {
-      const m0 = Timestamp.fromDate(startOfMonth());
-      const [inv, pay, cust] = await Promise.all([
-        getAggregateFromServer(query(collection(db, "invoices"), where("srId", "==", id), where("createdAt", ">=", m0)), { t: sum("total") }),
-        getAggregateFromServer(query(collection(db, "payments"), where("srId", "==", id), where("status", "==", "verified"), where("verifiedAt", ">=", m0)), { t: sum("amount") }),
-        getCountFromServer(query(collection(db, "customers"), where("assignedSrId", "==", id))),
+      // শুধু srId equality দিয়ে আনি (auto single-field index; composite লাগে না) — তারপর চলতি মাস client-side
+      const m0 = startOfMonth();
+      const toDate = (ts) => ts ? (ts.toDate ? ts.toDate() : new Date((ts.seconds || 0) * 1000)) : null;
+      const [invS, payS, custS] = await Promise.all([
+        getDocs(query(collection(db, "invoices"), where("srId", "==", id), limit(4000))),
+        getDocs(query(collection(db, "payments"), where("srId", "==", id), limit(5000))),
+        getDocs(query(collection(db, "customers"), where("assignedSrId", "==", id), limit(4000))),
       ]);
-      const coll = pay.data().t || 0;
-      const comm = commissionFor(u, inv.data().t || 0, coll);
+      const sales = invS.docs.reduce((a, d) => { const x = d.data(), c = toDate(x.createdAt); return c && c >= m0 ? a + (x.total || 0) : a; }, 0);
+      const coll = payS.docs.reduce((a, d) => { const x = d.data(), v = toDate(x.verifiedAt); return x.status === "verified" && v && v >= m0 ? a + (x.amount || 0) : a; }, 0);
+      const comm = commissionFor(u, sales, coll);
       box.innerHTML = `<div class="grid g4 keep2">
-        ${stat(L("এই মাসে বিক্রি", "Sales this month"), money(inv.data().t || 0), "", "🧾", "blue")}
+        ${stat(L("এই মাসে বিক্রি", "Sales this month"), money(sales), "", "🧾", "blue")}
         ${stat(L("এই মাসে যাচাইকৃত কালেকশন", "Verified collection"), money(coll), "", "💳", "green")}
         ${stat(L("হাতে নগদ", "Cash in hand"), money(u.cashInHand || 0), L("কোম্পানিতে জমা বাকি", "Not yet deposited"), "💰", "amber")}
-        ${stat(L("আনুমানিক কমিশন", "Est. commission"), money(comm), `${num(u.commissionRate || 0)}% · ${num(cust.data().count)} ${L("কাস্টমার", "customers")}`, "★", "green")}
+        ${stat(L("আনুমানিক কমিশন", "Est. commission"), money(comm), `${num(u.commissionRate || 0)}% · ${num(custS.size)} ${L("কাস্টমার", "customers")}`, "★", "green")}
       </div>`;
     } catch (e) { box.innerHTML = `<div class="notice notice-amber small">${esc(errMsg(e))}</div>`; }
   }
