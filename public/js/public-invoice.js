@@ -2,7 +2,7 @@
 // শুধু টোকেন জানা থাকলেই এই একটি ইনভয়েস দেখা যায়; তালিকা বা অন্য কোনো ডাটা দেখা যায় না।
 import { db, doc, getDoc } from "./firebase.js";
 import { L, esc, $, setLang, getLang, money } from "./utils.js";
-import { invoiceSheetHTML, fitSheet, buildPdf, printSheet, qrDataURL } from "./invoice-render.js";
+import { invoiceSheetHTML, fitSheet, buildPdf, printSheet, thermalReceiptHTML, printThermal, qrDataURL } from "./invoice-render.js";
 
 const token = new URLSearchParams(location.search).get("t") || "";
 setLang(localStorage.getItem("be_lang") || "bn");
@@ -30,7 +30,7 @@ function paint() {
   $("#scaler").innerHTML = html();
   if (stopFit) stopFit();
   stopFit = fitSheet($("#scaler"));
-  $("#b-pdf").disabled = false; $("#b-print").disabled = false;
+  $("#b-pdf").disabled = false; $("#b-print").disabled = false; $("#b-rcpt").disabled = false;
   $("#b-lang").textContent = getLang() === "bn" ? "EN" : "বাং";
 }
 $("#b-pdf").onclick = async (e) => {
@@ -39,5 +39,9 @@ $("#b-pdf").onclick = async (e) => {
   b.disabled = false; b.textContent = "⬇ PDF";
 };
 $("#b-print").onclick = () => printSheet(html());
+$("#b-rcpt").onclick = () => {
+  const width = Number(localStorage.getItem("be_rcpt_w")) || 80;
+  printThermal(thermalReceiptHTML(inv, { logo, qr, verifyUrl: location.href, width }), width);
+};
 $("#b-lang").onclick = () => { setLang(getLang() === "bn" ? "en" : "bn"); if (inv) paint(); };
 load();

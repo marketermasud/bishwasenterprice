@@ -70,3 +70,37 @@
   .inv-sheet{box-shadow:none;transform:none!important;min-height:297mm}
   .inv-scaler{overflow:visible;height:auto!important}
 }
+
+/* ===== থার্মাল / রসিদ (৫৮মিমি ও ৮০মিমি ছোট/মোবাইল প্রিন্টার, রেস্টুরেন্ট স্টাইল) ===== */
+.rcpt{
+  --w:80mm; width:var(--w); background:#fff; color:#000; margin:0 auto;
+  /* রসিদের মনোস্পেস ("রেস্টুরেন্ট") ফন্ট — ল্যাটিন/সংখ্যা মনোস্পেস, বাংলা Hind Siliguri fallback */
+  font-family:"Courier New",ui-monospace,"Hind Siliguri","Noto Sans Bengali",monospace;
+  font-size:11.5px; line-height:1.42; padding:3mm 2.5mm; box-shadow:0 6px 24px rgba(0,0,0,.14);
+  -webkit-font-smoothing:none; letter-spacing:0;
+}
+.rcpt[data-w="58"]{--w:58mm; font-size:10px; padding:2.5mm 2mm}
+.rcpt *{box-sizing:border-box}
+.rcpt .r-c{text-align:center}
+.rcpt .r-logo{width:16mm;height:16mm;object-fit:contain;margin:0 auto 1mm;display:block}
+.rcpt .r-biz{font-size:15px;font-weight:700;line-height:1.2;font-family:"Hind Siliguri","Noto Sans Bengali",sans-serif}
+.rcpt[data-w="58"] .r-biz{font-size:13px}
+.rcpt .r-biz2{font-size:9px;font-weight:700;letter-spacing:.12em;margin-top:.5mm}
+.rcpt .r-sub{font-size:9.5px;line-height:1.3;margin-top:.3mm}
+.rcpt .r-sub2{font-size:9.5px;line-height:1.35;margin-top:1mm}
+.rcpt .r-ttl{font-weight:700;font-size:12px;letter-spacing:.08em;margin:.5mm 0 1.5mm;font-family:"Hind Siliguri","Noto Sans Bengali",sans-serif}
+.rcpt .r-hr{border-top:1px dashed #000;margin:1.6mm 0}
+.rcpt .r-row{display:flex;justify-content:space-between;gap:3mm;align-items:baseline}
+.rcpt .r-row>span:last-child{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.rcpt .r-item{margin-bottom:1mm}
+.rcpt .r-item-name{font-weight:700;font-family:"Hind Siliguri","Noto Sans Bengali",sans-serif;word-break:break-word}
+.rcpt .r-item-line{padding-left:2mm;opacity:.95}
+.rcpt .r-grand{font-weight:700;font-size:13.5px;border-top:1px solid #000;margin-top:1mm;padding-top:1mm}
+.rcpt[data-w="58"] .r-grand{font-size:12px}
+.rcpt .r-due{font-weight:700}
+.rcpt .r-words{font-size:9.5px;line-height:1.35;font-family:"Hind Siliguri","Noto Sans Bengali",sans-serif}
+.rcpt .r-qr{width:24mm;height:24mm;margin:1mm auto .5mm;display:block}
+.rcpt[data-w="58"] .r-qr{width:20mm;height:20mm}
+.rcpt .r-foot{font-size:9px;line-height:1.3;margin-top:.6mm}
+/* প্রিভিউ র‍্যাপার — সরু রসিদ মাঝে বসে, চারপাশে হালকা জায়গা */
+.rcpt-preview{display:flex;justify-content:center;padding:4mm 0;background:var(--line-2,#eef2f7);border-radius:10px;overflow:auto}
