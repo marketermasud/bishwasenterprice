@@ -28,14 +28,14 @@ export default function render({ el, setTitle }) {
     $("#sum", el).innerHTML = admin && low.length ? `<div class="notice notice-amber">⚠ ${num(low.length)} ${L("টি প্রোডাক্টের স্টক সর্বনিম্ন সীমার নিচে: ", " products at/below minimum: ")}${low.slice(0, 6).map((p) => esc(`${p.name} ${p.size || ""}`)).join(", ")}${low.length > 6 ? "…" : ""}</div>` : "";
     if (!list.length) { $("#list", el).innerHTML = `<div class="card">${empty(all.length ? L("কিছু পাওয়া যায়নি", "No match") : (admin ? L("এখনও কোনো প্রোডাক্ট নেই — \"নতুন প্রোডাক্ট\" চাপুন", "No products yet — click 'New product'") : L("এখনও কোনো প্রোডাক্ট নেই", "No products yet")), "📦")}</div>`; return; }
     $("#list", el).innerHTML = `<div class="card" style="padding:0"><div class="table-wrap"><table class="tbl stack"><thead><tr>
-      <th>${L("প্রোডাক্ট", "Product")}</th><th>${L("ক্যাটাগরি", "Category")}</th><th class="r">${L("ডিলার দাম", "Dealer")}</th><th class="r">${L("খুচরা দাম", "Retail")}</th>
+      <th>${L("প্রোডাক্ট", "Product")}</th><th>${L("ক্যাটাগরি", "Category")}</th><th class="r">${L("রিটেইলার দাম", "Retailer")}</th><th class="r">${L("খুচরা দাম", "Retail")}</th>
       <th class="r">${L("স্টক", "Stock")}</th>${admin ? `<th class="r">${L("রিজার্ভ", "Reserved")}</th>` : ""}<th class="r">${L("বিক্রয়যোগ্য", "Available")}</th>${admin ? "<th></th>" : ""}</tr></thead><tbody>
       ${list.map((p) => { const av = available(p); const lowp = (p.minStock || 0) > 0 && av <= p.minStock; return `<tr>
         <td data-l="${L("প্রোডাক্ট", "Product")}" class="full"><div class="row" style="flex-wrap:nowrap">${p.thumb ? `<img src="${p.thumb}" style="width:38px;height:38px;border-radius:8px;object-fit:cover">` : ""}
           <div><b>${esc(p.name)}</b> ${p.size ? `<span class="pill">${esc(p.size)}</span>` : ""}${p.active === false ? ` <span class="badge badge-gray">${L("বন্ধ", "Off")}</span>` : ""}
           <div class="tiny muted">${esc([p.spec, p.brand, p.sku].filter(Boolean).join(" · "))}</div></div></div></td>
         <td data-l="${L("ক্যাটাগরি", "Category")}">${esc(p.category || "")}</td>
-        <td data-l="${L("ডিলার দাম", "Dealer")}" class="r">${money(p.dealerPrice || 0)}<span class="tiny muted">/${unitName(p.unit)}</span></td>
+        <td data-l="${L("রিটেইলার দাম", "Retailer")}" class="r">${money(p.dealerPrice || 0)}<span class="tiny muted">/${unitName(p.unit)}</span></td>
         <td data-l="${L("খুচরা দাম", "Retail")}" class="r">${money(p.retailPrice || 0)}</td>
         <td data-l="${L("স্টক", "Stock")}" class="r">${qtyFmt(p.stock || 0)}</td>
         ${admin ? `<td data-l="${L("রিজার্ভ", "Reserved")}" class="r">${qtyFmt(p.reserved || 0)}</td>` : ""}
@@ -60,7 +60,7 @@ export default function render({ el, setTitle }) {
     if (p) { try { const c = await getDoc(doc(db, "product_costs", p.id)); cost = c.exists() ? c.data().purchasePrice : null; } catch {} }
     let thumb = p?.thumb || null;
     const cats = [...new Set([...CATEGORIES, ...all.map((x) => x.category).filter(Boolean)])];
-    const row = (r = {}) => `<tr><td><input class="input" data-r="size" value="${esc(r.size || "")}" placeholder='½"'></td><td><input class="input" data-r="dealerPrice" type="number" min="0" step="0.01"></td><td><input class="input" data-r="retailPrice" type="number" min="0" step="0.01"></td><td><input class="input" data-r="stock" type="number" min="0" step="0.01" value="0"></td></tr>`;
+    const row = (r = {}) => `<tr><td><input class="input" data-r="size" value="${esc(r.size || "")}" placeholder='½"'></td><td><input class="input" data-r="dealerPrice" type="number" min="0" step="0.01"></td><td><input class="input" data-r="retailPrice" type="number" min="0" step="0.01"></td><td><input class="input" data-r="stock" type="number" min="0" step="0.01" value="0"></td><td class="r"><button type="button" class="btn btn-ghost btn-sm" data-delrow title="${L("এই সারি মুছুন", "Remove row")}">✕</button></td></tr>`;
     const m = openModal({
       title: p ? L("প্রোডাক্ট সম্পাদনা", "Edit product") : L("নতুন প্রোডাক্ট", "New product"), size: "lg",
       body: `
@@ -77,19 +77,25 @@ export default function render({ el, setTitle }) {
           <div class="field"><label>${L("সাইজ", "Size")}</label><input class="input" id="p-size" value="${esc(p.size || "")}"></div>
           <div class="field"><label>${L("কোড / SKU", "Code / SKU")}</label><input class="input" id="p-sku" value="${esc(p.sku || "")}"></div>
           <div class="field"><label>${L("ক্রয়মূল্য (শুধু আপনি দেখবেন)", "Purchase price (admin only)")}</label><input class="input" id="p-cost" type="number" min="0" step="0.01" value="${cost ?? ""}"></div>
-          <div class="field"><label class="req">${L("ডিলার দাম", "Dealer price")}</label><input class="input" id="p-dp" type="number" min="0" step="0.01" value="${p.dealerPrice ?? ""}"></div>
-          <div class="field"><label class="req">${L("খুচরা দাম", "Retail price")}</label><input class="input" id="p-rp" type="number" min="0" step="0.01" value="${p.retailPrice ?? ""}"></div>
+          <div class="field"><label class="req">${L("রিটেইলার দাম", "Retailer price")}</label><input class="input" id="p-dp" type="number" min="0" step="0.01" value="${p.dealerPrice ?? ""}"><div class="hint">${L("দোকানদারকে এই দামে — ইনভয়েস এই দামেই হয়", "You charge shops this — invoice uses this")}</div></div>
+          <div class="field"><label class="req">${L("খুচরা দাম", "Retail price")}</label><input class="input" id="p-rp" type="number" min="0" step="0.01" value="${p.retailPrice ?? ""}"><div class="hint">${L("দোকানদার কাস্টমারকে যে দামে বেচে — শুধু SR-এর রেফারেন্স", "Shop's price to customer — SR reference only")}</div></div>
           <div class="field"><label>${L("সাধারণ ক্রেতার দাম", "Walk-in price")}</label><input class="input" id="p-wp" type="number" min="0" step="0.01" value="${p.walkinPrice ?? ""}"></div>
         </div>
         <label class="check"><input type="checkbox" id="p-active" ${p.active !== false ? "checked" : ""}> ${L("বিক্রির জন্য চালু", "Active for sale")}</label>
         <div class="hint mt">${L("স্টক বদলাতে তালিকার \"± স্টক\" বোতাম ব্যবহার করুন — প্রতিটি পরিবর্তনের হিসাব থাকে।", "Use '± Stock' to change stock — every change is logged.")}</div>`
         : `<div class="label mb">${L("সাইজ ও দাম — একসাথে কয়েকটি সাইজ যোগ করতে পারবেন", "Sizes & prices — add several sizes at once")}</div>
-        <div class="table-wrap"><table class="tbl" id="rows"><thead><tr><th>${L("সাইজ", "Size")}</th><th>${L("ডিলার দাম", "Dealer price")}</th><th>${L("খুচরা দাম", "Retail price")}</th><th>${L("শুরুর স্টক", "Opening stock")}</th></tr></thead><tbody>${row()}</tbody></table></div>
+        <div class="table-wrap"><table class="tbl" id="rows"><thead><tr><th>${L("সাইজ", "Size")}</th><th>${L("রিটেইলার দাম", "Retailer price")}</th><th>${L("খুচরা দাম (রেফ.)", "Retail (ref.)")}</th><th>${L("শুরুর স্টক", "Opening stock")}</th><th></th></tr></thead><tbody>${row()}</tbody></table></div>
         <button class="btn btn-ghost btn-sm mt" id="addrow">＋ ${L("আরেকটি সাইজ", "Another size")}</button>`}
         <div class="row mt"><label class="btn btn-ghost btn-sm" for="p-img">🖼 ${L("ছবি (ঐচ্ছিক)", "Image (optional)")}</label><input type="file" id="p-img" accept="image/*" hidden><span id="p-thumb">${thumb ? `<img src="${thumb}" style="width:44px;height:44px;border-radius:8px">` : ""}</span></div>`,
       footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="ok">${L("সংরক্ষণ", "Save")}</button>`,
     });
     const ar = $("#addrow", m.el); if (ar) ar.onclick = () => $("#rows tbody", m.el).insertAdjacentHTML("beforeend", row());
+    const rowsBody = $("#rows tbody", m.el);
+    if (rowsBody) rowsBody.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-delrow]"); if (!btn) return;
+      if ($$("#rows tbody tr", m.el).length <= 1) { btn.closest("tr").querySelectorAll("input").forEach((i) => (i.value = i.dataset.r === "stock" ? "0" : "")); return; }
+      btn.closest("tr").remove();
+    });
     $("#p-img", m.el).onchange = async (e) => { try { thumb = await compressImage(e.target.files[0], { size: 96, maxKB: 12 }); $("#p-thumb", m.el).innerHTML = `<img src="${thumb}" style="width:44px;height:44px;border-radius:8px">`; } catch (er) { toast(er.message, "err"); } };
     $("#ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
       const base = {
@@ -101,9 +107,9 @@ export default function render({ el, setTitle }) {
       try {
         if (p) {
           const dp = Number($("#p-dp", m.el).value), rp = Number($("#p-rp", m.el).value);
-          if (!(dp >= 0) || !(rp > 0)) return toast(L("দাম দিন", "Enter prices"), "err");
+          if (!(dp > 0)) return toast(L("রিটেইলার দাম দিন", "Enter retailer price"), "err");
           const wpv = $("#p-wp", m.el).value;
-          const upd = { ...base, size: $("#p-size", m.el).value.trim(), sku: $("#p-sku", m.el).value.trim(), dealerPrice: dp, retailPrice: rp, walkinPrice: wpv === "" ? null : Number(wpv), active: $("#p-active", m.el).checked };
+          const upd = { ...base, size: $("#p-size", m.el).value.trim(), sku: $("#p-sku", m.el).value.trim(), dealerPrice: dp, retailPrice: rp > 0 ? rp : dp, walkinPrice: wpv === "" ? null : Number(wpv), active: $("#p-active", m.el).checked };
           const b = writeBatch(db);
           b.update(doc(db, "products", p.id), upd);
           const cv = $("#p-cost", m.el).value;
@@ -111,15 +117,15 @@ export default function render({ el, setTitle }) {
           await b.commit();
           await audit("product.edit", p.id, { dealerPrice: dp, retailPrice: rp });
         } else {
-          const rows = $$("#rows tbody tr", m.el).map((tr) => Object.fromEntries($$("[data-r]", tr).map((i) => [i.dataset.r, i.value.trim()]))).filter((r) => r.size || r.retailPrice);
+          const rows = $$("#rows tbody tr", m.el).map((tr) => Object.fromEntries($$("[data-r]", tr).map((i) => [i.dataset.r, i.value.trim()]))).filter((r) => r.size || r.dealerPrice);
           if (!rows.length) return toast(L("কমপক্ষে একটি সাইজ ও দাম দিন", "Add at least one size and price"), "err");
-          for (const r of rows) if (!(Number(r.retailPrice) > 0)) return toast(L("প্রতিটি সাইজের খুচরা দাম দিন", "Retail price needed for each size"), "err");
+          for (const r of rows) if (!(Number(r.dealerPrice) > 0)) return toast(L("প্রতিটি সাইজের রিটেইলার দাম দিন", "Retailer price needed for each size"), "err");
           const b = writeBatch(db);
           rows.forEach((r, i) => {
             const ref = doc(collection(db, "products"));
             const stock = Number(r.stock) || 0;
             b.set(ref, { ...base, size: r.size, sortKey: i, sku: (base.category.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "PRD") + "-" + randomId(5).toUpperCase(),
-              dealerPrice: Number(r.dealerPrice) || Number(r.retailPrice), retailPrice: Number(r.retailPrice), walkinPrice: null,
+              dealerPrice: Number(r.dealerPrice), retailPrice: Number(r.retailPrice) || Number(r.dealerPrice), walkinPrice: null,
               stock, reserved: 0, active: true, createdAt: serverTimestamp() });
             if (stock) b.set(doc(collection(db, "stock_moves")), { productId: ref.id, productName: `${base.name} ${r.size}`.trim(), delta: stock, stockAfter: stock, reason: L("শুরুর স্টক", "Opening stock"), at: serverTimestamp() });
           });

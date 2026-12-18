@@ -68,18 +68,19 @@ export default function render({ el, params, setTitle, go }) {
     const m = openModal({
       title: L("ইনভয়েস তৈরি", "Create invoice"), size: "sm",
       body: `<p class="small muted">${L("ইনভয়েস হলে স্টক কমবে, কাস্টমারের লেজারে উঠবে। পরে মোছা যাবে না — শুধু ক্রেডিট নোট দিয়ে সংশোধন।", "Invoicing deducts stock and posts to the ledger. It cannot be deleted later — only corrected with credit notes.")}</p>
-        <div class="grid g2"><div class="field"><label>${L("ছাড় (৳)", "Discount")}</label><input class="input" id="i-disc" type="number" min="0" step="0.01" value="${o.discount || 0}"></div>
+        <div class="grid g2"><div class="field"><label>${L("মোট ছাড় (%)", "Discount (%)")}</label><input class="input" id="i-discpct" type="number" min="0" max="100" step="0.5" value="${o.discountPct || 0}"></div>
+        <div class="field"><label>${L("মোট ছাড় (৳)", "Discount (৳)")}</label><input class="input" id="i-disc" type="number" min="0" step="0.01" value="${o.discountFlat != null ? o.discountFlat : (o.discount || 0)}"></div>
         <div class="field"><label>${L("ডেলিভারি (৳)", "Delivery")}</label><input class="input" id="i-del" type="number" min="0" step="0.01" value="${o.delivery || 0}"></div>
         <div class="field"><label>${L("এখনই জমা (৳)", "Paid now")}</label><input class="input" id="i-paid" type="number" min="0" step="0.01" value="0"></div>
         <div class="field"><label>${L("মাধ্যম", "Method")}</label><select class="input" id="i-pm">${Object.entries(PAY_METHODS()).filter(([k]) => k !== "cheque").map(([k, v]) => opt(k, v)).join("")}</select></div></div>
         <div id="i-sum" class="card" style="background:var(--line-2);border:0"></div>`,
       footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="i-ok">🧾 ${L("ইনভয়েস তৈরি করুন", "Create invoice")}</button>`,
     });
-    const recalc = () => { const t = calcTotals(o.items, Number($("#i-disc", m.el).value) || 0, Number($("#i-del", m.el).value) || 0, !!s.vatMode, s.vatRate); $("#i-sum", m.el).innerHTML = `<div class="sum-row total" style="border:0;margin:0;padding:0"><span>${L("সর্বমোট", "Total")}</span><span>${money(t.total)}</span></div>`; };
+    const recalc = () => { const t = calcTotals(o.items, Number($("#i-disc", m.el).value) || 0, Number($("#i-del", m.el).value) || 0, !!s.vatMode, s.vatRate, Number($("#i-discpct", m.el).value) || 0); $("#i-sum", m.el).innerHTML = `${t.discount ? `<div class="sum-row"><span>${L("মোট ছাড়", "Discount")}</span><span>− ${money(t.discount)}</span></div>` : ""}<div class="sum-row total" style="border-top:1px solid var(--line)"><span>${L("সর্বমোট", "Total")}</span><span>${money(t.total)}</span></div>`; };
     m.el.querySelectorAll("input").forEach((i) => (i.oninput = recalc)); recalc();
     $("#i-ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
       try {
-        const no = await invoiceOrder(id, { discount: Number($("#i-disc", m.el).value) || 0, delivery: Number($("#i-del", m.el).value) || 0, paidNow: Number($("#i-paid", m.el).value) || 0, payMethod: $("#i-pm", m.el).value });
+        const no = await invoiceOrder(id, { discount: Number($("#i-disc", m.el).value) || 0, discountPct: Number($("#i-discpct", m.el).value) || 0, delivery: Number($("#i-del", m.el).value) || 0, paidNow: Number($("#i-paid", m.el).value) || 0, payMethod: $("#i-pm", m.el).value });
         toast(L("ইনভয়েস তৈরি হয়েছে", "Invoice created")); m.close(); go(`/invoices/${no}`);
       } catch (er) { toast(errMsg(er), "err"); }
     });

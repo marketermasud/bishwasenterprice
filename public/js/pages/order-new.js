@@ -113,11 +113,17 @@ export default async function render({ el, setTitle, go, qs }) {
         ${admin ? (customer.assignedSrId
           ? `<div class="notice mb">🧑‍💼 SR: <b>${esc(customer.assignedSrName || "")}</b> — ${L("এই ইনভয়েস/অর্ডার এই SR-এর অ্যাকাউন্টে যাবে। অন্য SR-এর নামে করতে চাইলে কাস্টমারের পেজ থেকে SR বদল করুন।", "This invoice/order will go to this SR's account. To use another SR, transfer the customer first.")}</div>`
           : `<div class="notice notice-red mb">⚠ ${L("এই কাস্টমারের কোনো SR সেট করা নেই — আগে কাস্টমারের পেজ থেকে SR দিন।", "This customer has no SR assigned — assign one first.")}</div>`) : ""}
-        <div class="list mb">${its.map((it) => `<div class="li"><div class="li-main"><div class="li-t">${esc(it.name)} ${esc(it.size)}</div><div class="li-s">${qtyFmt(it.qty)} ${unitName(it.unit)} × ${money(it.price)}</div></div><b>${money(it.qty * it.price)}</b></div>`).join("")}</div>
+        <div class="label mb">${L("পণ্য ও ছাড় % (প্রতিটিতে আলাদা ছাড় দিতে পারেন)", "Items & discount % (per-item optional)")}</div>
+        <div class="list mb">${its.map((it, i) => `<div class="li"><div class="li-main"><div class="li-t">${esc(it.name)} ${esc(it.size)}</div><div class="li-s">${qtyFmt(it.qty)} ${unitName(it.unit)} × ${money(it.price)}</div></div>
+          <div class="row" style="align-items:center;gap:6px;flex:0 0 auto">
+            <input class="input" data-dpct="${i}" type="number" min="0" max="100" step="0.5" value="${it.discPct || ""}" placeholder="0" style="width:58px;text-align:right" title="${L("এই পণ্যে ছাড় %", "Discount % on this item")}"><span class="tiny muted">%</span>
+            <b data-lnet="${i}" style="min-width:72px;text-align:right">${money(it.qty * it.price)}</b>
+          </div></div>`).join("")}</div>
         <div class="grid g2">
-          <div class="field"><label>${L("ছাড় (৳)", "Discount (৳)")}</label><input class="input" id="r-disc" type="number" min="0" step="0.01" value="0"><div class="hint">${admin ? "" : L(`সর্বোচ্চ ${num(maxPct)}%`, `Max ${maxPct}%`)}</div></div>
-          <div class="field"><label>${L("ডেলিভারি চার্জ (৳)", "Delivery charge (৳)")}</label><input class="input" id="r-del" type="number" min="0" step="0.01" value="0"></div>
+          <div class="field"><label>${L("মোট ছাড় (%)", "Total discount (%)")}</label><input class="input" id="r-discpct" type="number" min="0" max="100" step="0.5" value="0"></div>
+          <div class="field"><label>${L("মোট ছাড় (৳)", "Total discount (৳)")}</label><input class="input" id="r-disc" type="number" min="0" step="0.01" value="0"><div class="hint">${admin ? L("% বা ৳ — যেভাবে দরকার", "% or ৳") : L(`সর্বোচ্চ ${num(maxPct)}%`, `Max ${maxPct}%`)}</div></div>
         </div>
+        <div class="field"><label>${L("ডেলিভারি চার্জ (৳)", "Delivery charge (৳)")}</label><input class="input" id="r-del" type="number" min="0" step="0.01" value="0"></div>
         <div class="field"><label>${L("নোট (ডেলিভারির সময়, ঠিকানা ইত্যাদি)", "Note")}</label><input class="input" id="r-note"></div>
         <div id="r-sum" class="card" style="background:var(--line-2);border:0"></div>
         <div id="r-warn" class="mt"></div>
@@ -128,9 +134,11 @@ export default async function render({ el, setTitle, go, qs }) {
         : `<button class="btn btn-ghost" data-close>${L("ফিরে যান", "Back")}</button><button class="btn btn-primary" id="r-save">${L("অর্ডার জমা দিন", "Submit order")}</button>`,
     });
     const recalc = () => {
-      const t = calcTotals(its, Number($("#r-disc", m.el).value) || 0, Number($("#r-del", m.el).value) || 0, !!s.vatMode, s.vatRate);
+      $$("[data-dpct]", m.el).forEach((inp) => { its[Number(inp.dataset.dpct)].discPct = Math.min(Math.max(Number(inp.value) || 0, 0), 100); });
+      its.forEach((it, i) => { const n = $(`[data-lnet="${i}"]`, m.el); if (n) n.textContent = money(it.qty * it.price * (1 - (Number(it.discPct) || 0) / 100)); });
+      const t = calcTotals(its, Number($("#r-disc", m.el).value) || 0, Number($("#r-del", m.el).value) || 0, !!s.vatMode, s.vatRate, Number($("#r-discpct", m.el).value) || 0);
       $("#r-sum", m.el).innerHTML = `<div class="sum-row"><span>${L("উপমোট", "Subtotal")}</span><span>${money(t.subtotal)}</span></div>
-        ${t.discount ? `<div class="sum-row"><span>${L("ছাড়", "Discount")}</span><span>− ${money(t.discount)}</span></div>` : ""}
+        ${t.discount ? `<div class="sum-row"><span>${L("মোট ছাড়", "Discount")}${t.discountPct ? ` (${num(t.discountPct)}%${t.lineDisc ? " + " + L("পণ্যভিত্তিক", "per-item") : ""})` : t.lineDisc ? ` (${L("পণ্যভিত্তিক", "per-item")})` : ""}</span><span>− ${money(t.discount)}</span></div>` : ""}
         ${t.vat ? `<div class="sum-row"><span>VAT</span><span>${money(t.vat)}</span></div>` : ""}
         ${t.delivery ? `<div class="sum-row"><span>${L("ডেলিভারি", "Delivery")}</span><span>${money(t.delivery)}</span></div>` : ""}
         <div class="sum-row total"><span>${L("সর্বমোট", "Total")}</span><span>${money(t.total)}</span></div>`;
@@ -147,7 +155,9 @@ export default async function render({ el, setTitle, go, qs }) {
       return {
         srId: customer.assignedSrId, srName: customer.assignedSrName,
         customerId: customer.id, customerName: customer.shopName, customerMobile: customer.mobile, customerType: customer.type || "retailer", areaName: customer.areaName || "",
-        items: its, ...t, note: $("#r-note", m.el).value.trim(), status: "pending",
+        items: its, subtotal: t.subtotal, vat: t.vat, total: t.total, delivery: t.delivery,
+        discount: t.discount, discountFlat: Number($("#r-disc", m.el).value) || 0, discountPct: Number($("#r-discpct", m.el).value) || 0,
+        note: $("#r-note", m.el).value.trim(), status: "pending",
         overLimit: customer.creditLimit > 0 && (customer.balance || 0) + t.total > customer.creditLimit,
         createdBy: store.user.uid, createdByName: store.profile.name, createdByRole: admin ? "admin" : "sr", createdAt: serverTimestamp(),
       };

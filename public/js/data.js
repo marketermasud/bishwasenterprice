@@ -46,7 +46,9 @@ export async function getMyCustomers(srId) {
   return s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.shopName || "").localeCompare(b.shopName || ""));
 }
 export const available = (p) => Math.max(0, (Number(p.stock) || 0) - (Number(p.reserved) || 0));
-export const priceFor = (p, ctype) => Number(ctype === "dealer" ? (p.dealerPrice ?? p.retailPrice) : ctype === "walkin" ? (p.walkinPrice ?? p.retailPrice) : p.retailPrice) || 0;
+// চার্জ/ইনভয়েস দাম = রিটেইলার দাম (dealerPrice ফিল্ডে রাখা — আমরা দোকানদারকে এই দামে দিই)।
+// retailPrice = খুচরা দাম, শুধু SR-এর রেফারেন্স, চার্জ হয় না। walkin হলে walkinPrice (না থাকলে রিটেইলার দাম)।
+export const priceFor = (p, ctype) => Number(ctype === "walkin" ? (p.walkinPrice ?? p.dealerPrice ?? p.retailPrice) : (p.dealerPrice ?? p.retailPrice)) || 0;
 
 // ===== কাস্টমার তৈরি (একই মোবাইলে দুইবার নয়) =====
 export async function createCustomer(data) {
@@ -78,13 +80,23 @@ export async function createCustomer(data) {
 /** অর্ডারের id ক্লায়েন্টে তৈরি — দুইবার চাপলেও একটাই অর্ডার হয় (idempotent) */
 export function newOrderId() { return "ORD-" + Date.now().toString(36).toUpperCase() + "-" + randomId(5); }
 
-export function calcTotals(items, discount = 0, delivery = 0, vatMode = false, vatRate = 15) {
-  const subtotal = round2(items.reduce((s, it) => s + round2(it.qty * it.price), 0));
-  const disc = round2(Math.min(discount || 0, subtotal));
-  const taxable = round2(subtotal - disc);
+// ছাড় তিন স্তরে মেলে: (১) প্রতি-লাইন % (it.discPct), (২) মোট %-এ (discountPct), (৩) মোট ৳ (discount)।
+// ক্রম: আগে লাইন %, তারপর বাকির উপর মোট %, তারপর মোট ৳। সব মিলিয়ে মোট ছাড় = discount রিটার্নে।
+const clampPct = (x) => Math.min(Math.max(Number(x) || 0, 0), 100);
+const lineNetOf = (it) => round2(it.qty * it.price * (1 - clampPct(it.discPct) / 100));
+export function calcTotals(items, discount = 0, delivery = 0, vatMode = false, vatRate = 15, discountPct = 0) {
+  const gross = round2(items.reduce((s, it) => s + round2(it.qty * it.price), 0));      // উপমোট (ছাড়ের আগে)
+  const lineNet = round2(items.reduce((s, it) => s + lineNetOf(it), 0));                // প্রতি-লাইন ছাড়ের পর
+  const lineDisc = round2(gross - lineNet);
+  const pctRate = clampPct(discountPct);
+  const pctDisc = round2(lineNet * pctRate / 100);                                      // মোট %-এ ছাড়
+  const afterPct = round2(lineNet - pctDisc);
+  const flatDisc = round2(Math.min(Math.max(discount || 0, 0), afterPct));              // মোট ৳ ছাড়
+  const disc = round2(lineDisc + pctDisc + flatDisc);
+  const taxable = round2(gross - disc);
   const vat = vatMode ? round2(taxable * (Number(vatRate) || 0) / 100) : 0;
   const total = round2(taxable + vat + round2(delivery || 0));
-  return { subtotal, discount: disc, delivery: round2(delivery || 0), vat, total };
+  return { subtotal: gross, lineDisc, discountPct: pctRate, pctDisc, flatDiscount: flatDisc, discount: disc, delivery: round2(delivery || 0), vat, total };
 }
 
 export async function approveOrder(orderId) {
@@ -162,9 +174,12 @@ export async function invoiceOrder(orderId, opts = {}) {
       const avail = wasReserved ? (pd.stock || 0) : (pd.stock || 0) - (pd.reserved || 0);
       if (avail < need[p.id]) throw new Error(L(`স্টক কম: ${pd.name} ${pd.size || ""} — আছে ${avail}`, `Low stock: ${pd.name} — have ${avail}`));
     }
-    const discount = opts.discount != null ? Number(opts.discount) : (od.discount || 0);
+    // ইনপুটগুলো আলাদাভাবে পড়ি (মোট ছাড় নয়): flat ৳, মোট %, এবং আইটেমে per-line %।
+    // পুরোনো অর্ডারে discountFlat না থাকলে od.discount-কেই flat ধরি (তখন শুধু flat ছাড় ছিল)।
+    const discountFlat = opts.discount != null ? Number(opts.discount) : (od.discountFlat != null ? od.discountFlat : (od.discount || 0));
+    const discountPct = opts.discountPct != null ? Number(opts.discountPct) : (od.discountPct || 0);
     const delivery = opts.delivery != null ? Number(opts.delivery) : (od.delivery || 0);
-    const t = calcTotals(od.items, discount, delivery, !!s.vatMode, s.vatRate);
+    const t = calcTotals(od.items, discountFlat, delivery, !!s.vatMode, s.vatRate, discountPct);
     const paidNow = Math.min(round2(opts.paidNow || 0), t.total);
     const seq = (counter.exists() ? counter.data().seq || 0 : 0) + 1;
     const year = new Date().getFullYear();
@@ -219,7 +234,7 @@ export async function invoiceOrder(orderId, opts = {}) {
       lastInvoiceAt: serverTimestamp(),
     });
     tx.update(oRef, {
-      status: "dispatched", invoiceNo: no, discount: t.discount, delivery: t.delivery, subtotal: t.subtotal, vat: t.vat, total: t.total,
+      status: "dispatched", invoiceNo: no, discount: t.discount, discountPct: t.discountPct, discountFlat: t.flatDiscount, delivery: t.delivery, subtotal: t.subtotal, vat: t.vat, total: t.total,
       dispatchedBy: me(), dispatchedAt: serverTimestamp(), ...(wasReserved ? {} : { approvedBy: me(), approvedAt: serverTimestamp() }),
     });
     return { no, srId: od.srId, customerName: cd.shopName, total: t.total };
