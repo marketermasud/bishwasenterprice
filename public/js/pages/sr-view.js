@@ -53,9 +53,12 @@ export default function render({ el, params, setTitle, go }) {
         `<button class="btn btn-danger" id="a-suspend">${L("স্থগিত করুন", "Suspend")}</button>`);
     } else if (st === "suspended") actions.push(`<button class="btn btn-primary" id="a-reactivate">${L("আবার সক্রিয় করুন", "Reactivate")}</button>`);
     else if (st === "rejected") actions.push(`<button class="btn btn-ghost" id="a-reopen">${L("আবার বিবেচনা", "Reconsider")}</button>`);
-    actions.push(`<button class="btn btn-ghost" id="a-edit">✎ ${L("তথ্য সংশোধন", "Edit info")}</button>`);
+    else if (st === "deleted") actions.push(`<button class="btn btn-primary" id="a-restore">♻ ${L("অ্যাকাউন্ট পুনরুদ্ধার", "Restore account")}</button>`);
+    if (st !== "deleted") actions.push(`<button class="btn btn-ghost" id="a-edit">✎ ${L("তথ্য সংশোধন", "Edit info")}</button>`);
+    if (st !== "deleted") actions.push(`<button class="btn btn-danger" id="a-delete">🗑 ${L("অ্যাকাউন্ট ডিলিট", "Delete account")}</button>`);
 
-    const tabs = st === "active"
+    const showAcct = st === "active" || st === "deleted";
+    const tabs = showAcct
       ? [["overview", L("সারসংক্ষেপ", "Overview")], ["goods", L("মাল ও হিসাব", "Goods & account")], ["customers", L("কাস্টমার", "Customers")]]
       : [["overview", L("সারসংক্ষেপ", "Overview")]];
 
@@ -85,9 +88,11 @@ export default function render({ el, params, setTitle, go }) {
 
   function paintTab() {
     const box = $("#sr-tab", el); if (!box) return;
-    if (tab === "overview" || u.status !== "active") {
+    const acct = u.status === "active" || u.status === "deleted";
+    if (tab === "overview" || (u.status !== "active" && u.status !== "deleted")) {
       box.innerHTML = `
-        ${u.status === "active" ? `<div id="sr-stats" class="mb"></div>` : ""}
+        ${u.status === "deleted" ? `<div class="notice notice-red mb">🗑 ${L("এই অ্যাকাউন্টটি ডিলিট করা হয়েছে", "This account was deleted")}${u.deletedAt ? ` · ${fmtDate(u.deletedAt, true)}` : ""}${u.deletedByName ? ` · ${esc(u.deletedByName)}` : ""}। ${L("ডেটা সংরক্ষিত আছে; চাইলে পুনরুদ্ধার করা যাবে।", "Data is kept; you can restore it.")}</div>` : ""}
+        ${acct ? `<div id="sr-stats" class="mb"></div>` : ""}
         <div class="card mb"><div class="card-head"><h3>${L("ব্যক্তিগত তথ্য", "Personal")}</h3></div>${kv([
           [L("মোবাইল", "Mobile"), esc(u.phone)], [L("ইমেইল", "Email"), esc(u.email)], [L("পিতার নাম", "Father"), esc(u.fatherName)],
           [L("জন্ম তারিখ", "DOB"), esc(u.dob)], ["NID", esc(u.nid)], [L("বর্তমান ঠিকানা", "Present address"), esc(u.presentAddress)],
@@ -105,8 +110,8 @@ export default function render({ el, params, setTitle, go }) {
           [L("অনুমোদন", "Approved"), u.approvedAt ? `${fmtDate(u.approvedAt)} · ${esc(u.approvedByName || "")}` : "—"],
           [L("শেষ লোকেশন", "Last location"), u.lastLocation ? `<a target="_blank" rel="noopener" href="https://maps.google.com/?q=${u.lastLocation.lat},${u.lastLocation.lng}">${L("ম্যাপে দেখুন", "View on map")}</a> · ${fmtDate(u.lastLocation.at, true)}` : "—"],
         ])}</div>
-        ${u.status === "active" ? `<div class="card mt"><div class="card-head"><h3>${L("ডিভাইস ও লগইন", "Devices & logins")}</h3></div><div id="sr-dev" class="small muted">…</div></div>` : ""}`;
-      if (u.status === "active") { loadStats(); loadDevices(box); }
+        ${acct ? `<div class="card mt"><div class="card-head"><h3>${L("ডিভাইস ও লগইন", "Devices & logins")}</h3></div><div id="sr-dev" class="small muted">…</div></div>` : ""}`;
+      if (acct) { loadStats(); loadDevices(box); }
     } else if (tab === "goods") {
       box.innerHTML = skeleton(4);
       loadGoods(box);
@@ -274,6 +279,15 @@ export default function render({ el, params, setTitle, go }) {
     on("#a-suspend", async () => { const r = await confirmBox(L("এই SR-কে স্থগিত করলে সাথে সাথে সব কাজ বন্ধ হয়ে যাবে।", "Suspending blocks all access immediately."), { danger: true, okText: L("স্থগিত", "Suspend"), input: L("কারণ", "Reason") }); if (r === false) return; try { await setStatus("suspended", r, { onDuty: false }); toast(L("স্থগিত করা হয়েছে", "Suspended")); } catch (e) { toast(errMsg(e), "err"); } });
     on("#a-reactivate", async () => { if (!(await confirmBox(L("আবার সক্রিয় করবেন?", "Reactivate?")))) return; try { await setStatus("active", ""); await notify(id, L("অ্যাকাউন্ট আবার সক্রিয়", "Account reactivated"), "", "#/dashboard"); } catch (e) { toast(errMsg(e), "err"); } });
     on("#a-reopen", async () => { try { await setStatus("pending", ""); } catch (e) { toast(errMsg(e), "err"); } });
+    on("#a-delete", async () => {
+      const r = await confirmBox(L("এই SR অ্যাকাউন্টটি ডিলিট করবেন? সে আর লগইন করতে পারবে না। তার সব তথ্য “ডিলিটেড ইউজার”-এ সংরক্ষিত থাকবে, চাইলে পরে পুনরুদ্ধার করা যাবে।", "Delete this SR account? They can no longer log in. All their data is kept under “Deleted users” and can be restored later."), { danger: true, okText: L("ডিলিট", "Delete"), input: L("কারণ (ঐচ্ছিক)", "Reason (optional)") });
+      if (r === false) return;
+      try { await setStatus("deleted", r || "", { deletedAt: serverTimestamp(), deletedBy: store.user.uid, deletedByName: store.profile.name, onDuty: false }); toast(L("অ্যাকাউন্ট ডিলিট করা হয়েছে", "Account deleted")); location.hash = "#/srs?tab=deleted"; } catch (e) { toast(errMsg(e), "err"); }
+    });
+    on("#a-restore", async () => {
+      if (!(await confirmBox(L("এই অ্যাকাউন্টটি পুনরুদ্ধার করে আবার সক্রিয় করবেন?", "Restore and reactivate this account?")))) return;
+      try { await setStatus("active", "", { deletedAt: null, restoredAt: serverTimestamp(), restoredBy: store.user.uid }); await notify(id, L("আপনার অ্যাকাউন্ট আবার সক্রিয় করা হয়েছে", "Your account has been restored"), "", "#/dashboard"); toast(L("পুনরুদ্ধার হয়েছে", "Restored")); } catch (e) { toast(errMsg(e), "err"); }
+    });
   }
   return unsub;
 }

@@ -13,9 +13,10 @@ export default function render({ el, setTitle, qs }) {
       pending: all.filter((u) => u.status === "pending" || u.status === "needs_info"),
       active: all.filter((u) => u.status === "active"),
       other: all.filter((u) => u.status === "suspended" || u.status === "rejected"),
+      deleted: all.filter((u) => u.status === "deleted"),
     };
     el.querySelector("#tabs").innerHTML = [
-      ["pending", L("অপেক্ষমাণ আবেদন", "Pending applications")], ["active", L("সক্রিয় SR", "Active SRs")], ["other", L("স্থগিত / বাতিল", "Suspended / rejected")],
+      ["pending", L("অপেক্ষমাণ আবেদন", "Pending applications")], ["active", L("সক্রিয় SR", "Active SRs")], ["other", L("স্থগিত / বাতিল", "Suspended / rejected")], ["deleted", L("ডিলিটেড ইউজার", "Deleted users")],
     ].map(([k, t]) => `<button class="tab ${tab === k ? "on" : ""}" data-t="${k}">${t} (${num(groups[k].length)})</button>`).join("");
     el.querySelectorAll("[data-t]").forEach((b) => (b.onclick = () => { tab = b.dataset.t; paint(); }));
     const list = groups[tab];
