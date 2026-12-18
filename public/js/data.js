@@ -685,6 +685,51 @@ export async function factoryReset({ pin, includeMaster = false, onProgress } = 
   audit("system.factory_reset", "all", { includeMaster }); // audit_logs মুছে গেছে — এটি নতুন শুরুর চিহ্ন
 }
 
+// JSON ব্যাকআপে Timestamp {seconds, nanoseconds} ম্যাপ হয়ে যায় — রিস্টোরের সময় আবার আসল Timestamp-এ ফেরাই
+function reviveTimestamps(v) {
+  if (Array.isArray(v)) return v.map(reviveTimestamps);
+  if (v && typeof v === "object") {
+    const s = v.seconds ?? v._seconds, n = v.nanoseconds ?? v._nanoseconds;
+    const keys = Object.keys(v);
+    if (typeof s === "number" && typeof n === "number" && keys.every((k) => ["seconds", "nanoseconds", "_seconds", "_nanoseconds", "type"].includes(k))) {
+      try { return new Timestamp(s, n); } catch { return v; }
+    }
+    const out = {};
+    for (const k of keys) out[k] = reviveTimestamps(v[k]);
+    return out;
+  }
+  return v;
+}
+
+/** আগে ডাউনলোড করা JSON ব্যাকআপ থেকে ডেটা ফিরিয়ে লেখে (একই আইডিতে overwrite)। PIN সঠিক হলেই চলে। */
+export async function restoreFromBackup({ pin, data, onProgress } = {}) {
+  if (!me()) throw new Error(L("লগইন নেই", "Not signed in"));
+  if (!(await verifyResetPin(pin))) throw new Error(L("PIN ভুল হয়েছে", "Wrong PIN"));
+  if (!data || !data.collections || typeof data.collections !== "object") throw new Error(L("ব্যাকআপ ফাইল সঠিক নয়", "Invalid backup file"));
+  await setDoc(CTRL(), { restoreArmed: true, restoreArmedAt: serverTimestamp(), restoreBy: me() }, { merge: true });
+  let total = 0;
+  try {
+    for (const [col, docs] of Object.entries(data.collections)) {
+      if (!Array.isArray(docs) || col === "system") continue;
+      onProgress && onProgress(col, docs.length);
+      for (let i = 0; i < docs.length; i += 300) {
+        const b = writeBatch(db);
+        docs.slice(i, i + 300).forEach((d) => {
+          const { _id, ...rest } = d || {};
+          if (!_id) return;
+          b.set(doc(db, col, String(_id)), reviveTimestamps(rest));
+        });
+        await b.commit();
+        total += Math.min(300, docs.length - i);
+      }
+    }
+  } finally {
+    await setDoc(CTRL(), { restoreArmed: false, restoreFinishedAt: serverTimestamp() }, { merge: true });
+  }
+  audit("system.restore", "all", { total });
+  return total;
+}
+
 export function appBaseUrl() {
   const u = (store.settings.appUrl || "").trim().replace(/\/+$/, "");
   return u || location.origin;

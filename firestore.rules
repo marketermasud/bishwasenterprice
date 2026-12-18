@@ -58,6 +58,13 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/system/control)
         && get(/databases/$(database)/documents/system/control).data.get('wipeArmed', false) == true;
     }
+    // ব্যাকআপ থেকে রিস্টোর: Super Admin system/control-এ restoreArmed=true করলে (PIN যাচাই করে)
+    // যেকোনো ব্যবসায়িক ডকুমেন্ট নিজের আইডিতে ফিরিয়ে লিখতে দেয়; শেষে আবার false হয়।
+    function restoreArmed() {
+      return isAdmin()
+        && exists(/databases/$(database)/documents/system/control)
+        && get(/databases/$(database)/documents/system/control).data.get('restoreArmed', false) == true;
+    }
     function incoming() { return request.resource.data; }
     function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
     function customer(cid) { return get(/databases/$(database)/documents/customers/$(cid)).data; }
@@ -79,6 +86,7 @@ service cloud.firestore {
 
     // ---------- ইউজার / SR / কাস্টমার প্রোফাইল ----------
     match /users/{userId} {
+      allow create, update: if restoreArmed();
       allow get: if signedIn() && (userId == uid() || isAdmin());
       allow list: if isAdmin();
       allow create: if signedIn() && userId == uid() && (
@@ -135,6 +143,7 @@ service cloud.firestore {
 
     // ---------- কাস্টমার মোবাইল ইনডেক্স (একই নম্বরে দুই কাস্টমার নয়) ----------
     match /customer_phones/{mobile} {
+      allow create, update: if restoreArmed();
       allow get: if isActive();
       allow list: if isAdmin();
       allow create: if isActive()
@@ -146,6 +155,7 @@ service cloud.firestore {
 
     // ---------- কাস্টমার ----------
     match /customers/{cid} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin()
         || (isSR() && resource.data.assignedSrId == uid())
         || (isCustomer() && cid == myCustomerId());
@@ -167,6 +177,7 @@ service cloud.firestore {
 
     // ---------- প্রোডাক্ট ও স্টক (শুধু Super Admin বদলাতে পারে; স্টক কখনো মাইনাস নয়) ----------
     match /products/{id} {
+      allow create, update: if restoreArmed();
       allow read: if isActive() || isCustomer();
       allow create, update: if isAdmin()
         && isNum(incoming().stock) && incoming().stock >= 0
@@ -177,12 +188,14 @@ service cloud.firestore {
     }
     match /product_costs/{id} { allow read, write: if isAdmin(); }
     match /stock_moves/{id} {
+      allow create, update: if restoreArmed();
       allow read, create: if isAdmin();
       allow update: if false; allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- ইনভয়েস কাউন্টার (প্রতিবার ঠিক ১ করে বাড়ে — নম্বরে ফাঁক বা ডুপ্লিকেট নেই) ----------
     match /counters/{id} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin();
       allow create: if isAdmin();
       allow update: if isAdmin() && incoming().seq == resource.data.get('seq', 0) + 1;
@@ -191,6 +204,7 @@ service cloud.firestore {
 
     // ---------- অর্ডার ----------
     match /orders/{oid} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin()
         || (isSR() && resource.data.srId == uid())
         || (isCustomer() && resource.data.customerId == myCustomerId());
@@ -209,6 +223,7 @@ service cloud.firestore {
 
     // ---------- ইনভয়েস (একবার তৈরি হলে বদলানো বা মোছা যায় না) ----------
     match /invoices/{no} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin()
         || (isSR() && resource.data.srId == uid())
         || (isCustomer() && resource.data.customerId == myCustomerId());
@@ -224,6 +239,7 @@ service cloud.firestore {
 
     // ---------- কাস্টমারের জন্য পাবলিক ইনভয়েস লিংক (গোপন টোকেন জানলেই শুধু একটি) ----------
     match /public_invoices/{token} {
+      allow create, update: if restoreArmed();
       allow get: if true;
       allow list: if false;
       allow create: if isAdmin() && existsAfter(/databases/$(database)/documents/invoices/$(request.resource.data.invoiceId));
@@ -232,6 +248,7 @@ service cloud.firestore {
 
     // ---------- কাস্টমার লেজার (শুধু যোগ, কখনো বদল/মোছা নয়) ----------
     match /ledger/{id} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin()
         || (isSR() && (resource.data.srId == uid() || myCustomer(resource.data.customerId)))
         || (isCustomer() && resource.data.customerId == myCustomerId());
@@ -241,6 +258,7 @@ service cloud.firestore {
 
     // ---------- কালেকশন ----------
     match /payments/{pid} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin()
         || (isSR() && resource.data.srId == uid())
         || (isCustomer() && resource.data.customerId == myCustomerId());
@@ -260,6 +278,7 @@ service cloud.firestore {
 
     // ---------- SR-এর ক্যাশ জমা ----------
     match /deposits/{id} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin() || (isSR() && resource.data.srId == uid());
       allow create: if isAdmin();
       allow update: if false; allow delete: if isAdmin() && wipeArmed();
@@ -267,6 +286,7 @@ service cloud.firestore {
 
     // ---------- SR বেতন / পারিশ্রমিক (Super Admin লেখে, SR নিজেরটা দেখে) ----------
     match /salaries/{id} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin() || (isSR() && resource.data.srId == uid());
       allow create: if isAdmin() && isNum(incoming().amount) && incoming().amount > 0;
       allow update: if false; allow delete: if isAdmin() && wipeArmed();
@@ -274,6 +294,7 @@ service cloud.firestore {
 
     // ---------- পণ্য ফেরত (SR তোলে — pending; Super Admin রিসিভ/বাতিল করে) ----------
     match /returns/{id} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin()
         || (isSR() && resource.data.srId == uid())
         || (isSR() && myCustomer(resource.data.customerId));
@@ -296,6 +317,7 @@ service cloud.firestore {
 
     // ---------- ভিজিট চেক-ইন ----------
     match /visits/{id} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin() || (isSR() && resource.data.srId == uid());
       allow create: if isSR() && incoming().srId == uid() && myCustomer(incoming().customerId)
         && isNum(incoming().lat) && isNum(incoming().lng);
@@ -315,6 +337,7 @@ service cloud.firestore {
 
     // ---------- অডিট লগ (অপরিবর্তনীয়) ----------
     match /audit_logs/{id} {
+      allow create, update: if restoreArmed();
       allow read: if isAdmin();
       allow create: if (isActive() || isCustomer()) && incoming().by == uid();
       allow update: if false; allow delete: if isAdmin() && wipeArmed();

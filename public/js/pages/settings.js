@@ -2,9 +2,9 @@ import { db, auth, doc, setDoc, getDocs, collection, query, orderBy, limit, serv
 import { store, logoHTML, DEFAULT_SETTINGS } from "../store.js";
 import { L, esc, $, $$, toast, errMsg, compressImage, downloadFile, fmtDate, isoDay, openModal, confirmBox } from "../utils.js";
 import { pageHead, withBusy } from "../ui.js";
-import { audit, hasResetPin, setResetPin, factoryReset } from "../data.js";
+import { audit, hasResetPin, setResetPin, factoryReset, restoreFromBackup } from "../data.js";
 
-const BACKUP_COLLECTIONS = ["settings", "users", "areas", "customers", "customer_phones", "products", "product_costs", "stock_moves", "orders", "invoices", "payments", "ledger", "deposits", "visits", "counters", "audit_logs"];
+const BACKUP_COLLECTIONS = ["settings", "users", "areas", "customers", "customer_phones", "products", "product_costs", "stock_moves", "orders", "invoices", "public_invoices", "payments", "ledger", "deposits", "salaries", "visits", "returns", "notices", "customer_invites", "counters", "audit_logs"];
 
 export default function render({ el, setTitle, qs }) {
   setTitle(L("সেটিংস", "Settings"));
@@ -61,6 +61,13 @@ export default function render({ el, setTitle, qs }) {
         <button class="btn btn-primary" id="backup">⬇ ${L("পুরো ডাটা ডাউনলোড (JSON)", "Download all data (JSON)")}</button>
         <div id="bk-log" class="small muted mt"></div>
         ${s.lastBackupAt ? `<p class="small mt">${L("শেষ ব্যাকআপ", "Last backup")}: ${fmtDate(s.lastBackupAt, true)}</p>` : ""}
+      </div>
+      <div class="card mt"><div class="card-head"><h3>♻ ${L("ডেটা রিস্টোর (ব্যাকআপ থেকে)", "Restore data (from backup)")}</h3></div>
+        <p>${L("আগে ডাউনলোড করা ব্যাকআপ JSON ফাইল থেকে ডেটা ফিরিয়ে আনুন।", "Bring data back from a previously downloaded backup JSON file.")}</p>
+        <div class="notice notice-amber small mb">⚠ ${L("একই আইডির ডকুমেন্ট ব্যাকআপের ডেটা দিয়ে বদলে যাবে (overwrite)। নিরাপত্তার জন্য রিসেট PIN লাগবে। আগে এখনকার ডেটার একটা ব্যাকআপ নিয়ে রাখা ভালো।", "Documents with the same ID get overwritten with the backup data. The reset PIN is required. It's wise to back up current data first.")}</div>
+        <label class="btn btn-ghost" for="restore-in">📂 ${L("ব্যাকআপ ফাইল বেছে নিন (.json)", "Choose backup file (.json)")}</label>
+        <input type="file" id="restore-in" accept="application/json,.json" hidden>
+        <div id="rs-log" class="small muted mt"></div>
       </div>`;
     if (tab === "audit") body = `<div class="card"><div class="card-head"><h3>${L("অডিট লগ (সাম্প্রতিক ১০০)", "Audit log (latest 100)")}</h3></div><div id="audit">…</div></div>`;
     if (tab === "danger") body = `
@@ -129,6 +136,41 @@ export default function render({ el, setTitle, qs }) {
         log.textContent = L("সম্পন্ন ✓", "Done ✓");
       } catch (e) { log.textContent = ""; toast(errMsg(e), "err"); }
     });
+    const ri = $("#restore-in", el);
+    if (ri) ri.onchange = async () => {
+      const file = ri.files[0]; ri.value = "";
+      if (!file) return;
+      let parsed;
+      try { parsed = JSON.parse(await file.text()); }
+      catch { return toast(L("ফাইলটি সঠিক JSON নয়", "Not a valid JSON file"), "err"); }
+      if (!parsed || !parsed.collections || typeof parsed.collections !== "object") return toast(L("এটি সঠিক ব্যাকআপ ফাইল নয়", "Not a valid backup file"), "err");
+      if (!(await hasResetPin().catch(() => false))) return toast(L("আগে “রিসেট” ট্যাবে একটি PIN সেট করুন", "Set a PIN in the Reset tab first"), "err");
+      const entries = Object.entries(parsed.collections).filter(([c, a]) => Array.isArray(a) && a.length);
+      const total = entries.reduce((s, [, a]) => s + a.length, 0);
+      if (!total) return toast(L("ব্যাকআপে কোনো ডেটা নেই", "No data in this backup"), "err");
+      const counts = entries.map(([c, a]) => `${c} (${a.length})`).join(", ");
+      const CONFIRM = L("রিস্টোর", "RESTORE");
+      const m = openModal({
+        title: `♻ ${L("ডেটা রিস্টোর", "Restore data")}`, size: "sm",
+        body: `<p class="small">${L("ফাইল", "File")}: <b>${esc(file.name)}</b></p>
+          <p class="small muted">${L("মোট", "Total")} <b>${total}</b> ${L("ডকুমেন্ট", "documents")} — ${esc(counts)}</p>
+          <div class="notice notice-amber small mb">⚠ ${L("একই আইডির ডকুমেন্ট ব্যাকআপের ডেটা দিয়ে বদলে যাবে।", "Documents with the same ID will be overwritten with the backup data.")}</div>
+          <div class="field"><label class="req">${L("রিসেট PIN", "Reset PIN")}</label><input class="input" id="rs-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off"></div>
+          <div class="field"><label class="req">${L(`নিশ্চিত করতে লিখুন: ${CONFIRM}`, `Type ${CONFIRM} to confirm`)}</label><input class="input" id="rs-confirm" autocomplete="off"></div>
+          <div id="rs-mlog" class="small muted"></div>`,
+        footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="rs-ok">♻ ${L("রিস্টোর শুরু করুন", "Start restore")}</button>`,
+      });
+      $("#rs-ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
+        if ($("#rs-confirm", m.el).value.trim() !== CONFIRM) return toast(L(`“${CONFIRM}” লিখে নিশ্চিত করুন`, `Type “${CONFIRM}” to confirm`), "err");
+        const pin = $("#rs-pin", m.el).value;
+        const mlog = $("#rs-mlog", m.el);
+        try {
+          const n = await restoreFromBackup({ pin, data: parsed, onProgress: (c, k) => { mlog.textContent = L("রিস্টোর হচ্ছে: ", "Restoring: ") + c + " (" + k + ")"; } });
+          toast(L(`রিস্টোর সম্পন্ন ✓ — ${n} ডকুমেন্ট`, `Restore complete ✓ — ${n} documents`)); m.close();
+          setTimeout(() => location.reload(), 900);
+        } catch (er) { toast(errMsg(er), "err"); }
+      });
+    };
     if (tab === "audit") loadAudit();
     if (tab === "danger") wireDanger();
   };
