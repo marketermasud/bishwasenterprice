@@ -86,7 +86,7 @@ async function adminDash({ el }) {
         getDocs(collection(db, "customers")),
         getDocs(query(collection(db, "users"), where("role", "==", "sr"))),
         cntQ(query(collection(db, "users"), where("status", "==", "pending"))),
-        cntQ(query(collection(db, "orders"), where("status", "==", "pending"))),
+        cntQ(query(collection(db, "orders"), where("status", "in", ["confirmed", "pending", "approved"]))),
         getDocs(collection(db, "products")),
       ]);
       const customers = custSnap.docs.map((d) => d.data());
@@ -100,7 +100,7 @@ async function adminDash({ el }) {
       const low = prods.filter((x) => (x.minStock || 0) > 0 && available(x) <= x.minStock).length;
       // করণীয়
       const todos = [];
-      if (pendOrders) todos.push(`<a class="li click" href="#/orders?s=pending"><span>🧾</span><div class="li-main"><div class="li-t">${num(pendOrders)} ${L("টি অর্ডার অনুমোদনের অপেক্ষায়", "orders awaiting approval")}</div></div><span>→</span></a>`);
+      if (pendOrders) todos.push(`<a class="li click" href="#/orders?s=todeliver"><span>🧾</span><div class="li-main"><div class="li-t">${num(pendOrders)} ${L("টি অর্ডার ডেলিভারির অপেক্ষায়", "orders to deliver")}</div></div><span>→</span></a>`);
       if (pendingSr) todos.push(`<a class="li click" href="#/srs"><span>👥</span><div class="li-main"><div class="li-t">${num(pendingSr)} ${L("টি নতুন SR আবেদন", "new SR applications")}</div></div><span>→</span></a>`);
       if (low) todos.push(`<a class="li click" href="#/products"><span>⚠</span><div class="li-main"><div class="li-t">${num(low)} ${L("টি প্রোডাক্টের স্টক কম", "products low on stock")}</div></div><span>→</span></a>`);
       if (!store.settings.lastBackupAt || Date.now() - store.settings.lastBackupAt.toDate() > 8 * 864e5) todos.push(`<a class="li click" href="#/settings?tab=backup"><span>💾</span><div class="li-main"><div class="li-t">${L("এক সপ্তাহের বেশি ব্যাকআপ নেওয়া হয়নি", "No backup in over a week")}</div></div><span>→</span></a>`);
@@ -113,7 +113,7 @@ async function adminDash({ el }) {
           ${stat(L("সেল হয়েছে, কালেকশন বাকি", "Sold — not yet collected"), money(due), `${num(nCust)} ${L("কাস্টমার", "customers")}`, "⏳", "amber", true)}
           ${stat(L("SR-দের হাতে নগদ", "Cash with SRs"), money(srCash), L("জমা দেওয়া বাকি", "pending deposit"), "💰", "amber")}
           ${stat(L("সক্রিয় SR", "Active SRs"), num(activeSr), pendingSr ? `${num(pendingSr)} ${L("আবেদন", "pending")}` : "", "👥", "blue")}
-          ${stat(L("অপেক্ষমাণ অর্ডার", "Pending orders"), num(pendOrders), "", "🕒", pendOrders ? "amber" : "green")}
+          ${stat(L("ডেলিভারি বাকি অর্ডার", "Orders to deliver"), num(pendOrders), "", "🚚", pendOrders ? "amber" : "green")}
           ${stat(L("প্রোডাক্ট", "Products"), num(prods.length), low ? `⚠ ${num(low)} ${L("টির স্টক কম", "low")}` : L("স্টক ঠিক আছে", "Stock OK"), "📦", low ? "red" : "green")}
         </div>`;
       paint();

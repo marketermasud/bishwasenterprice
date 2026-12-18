@@ -105,7 +105,7 @@ export async function approveOrder(orderId) {
     const o = await tx.get(oRef);
     if (!o.exists()) throw new Error(L("অর্ডার পাওয়া যায়নি", "Order not found"));
     const od = o.data();
-    if (od.status !== "pending") throw new Error(L("এই অর্ডার আর অপেক্ষমাণ নেই", "Order is no longer pending"));
+    if (!["pending", "confirmed"].includes(od.status)) throw new Error(L("এই অর্ডার আর অনুমোদনযোগ্য নয়", "Order can no longer be approved"));
     const pSnaps = await Promise.all(od.items.map((it) => tx.get(doc(db, "products", it.productId))));
     const need = {};
     od.items.forEach((it) => { need[it.productId] = (need[it.productId] || 0) + Number(it.qty); });
@@ -128,7 +128,7 @@ export async function approveOrder(orderId) {
 
 export async function rejectOrder(orderId, reason) {
   const o = await getDoc(doc(db, "orders", orderId));
-  if (!o.exists() || o.data().status !== "pending") throw new Error(L("এই অর্ডার আর অপেক্ষমাণ নেই", "Order is no longer pending"));
+  if (!o.exists() || !["pending", "confirmed"].includes(o.data().status)) throw new Error(L("এই অর্ডার আর বাতিল করা যাবে না", "This order can no longer be rejected"));
   await updateDoc(doc(db, "orders", orderId), { status: "rejected", rejectReason: reason || "", rejectedBy: me(), rejectedAt: serverTimestamp() });
   notify(o.data().srId, L("অর্ডার বাতিল হয়েছে", "Order rejected"), `${o.data().customerName}: ${reason || ""}`, `#/orders/${orderId}`);
   audit("order.reject", orderId, { reason });
@@ -159,11 +159,17 @@ export async function invoiceOrder(orderId, opts = {}) {
     const o = await tx.get(oRef);
     if (!o.exists()) throw new Error(L("অর্ডার পাওয়া যায়নি", "Order not found"));
     const od = o.data();
-    if (!["pending", "approved"].includes(od.status)) throw new Error(L("এই অর্ডারের ইনভয়েস আগেই হয়েছে বা বাতিল", "Already invoiced or cancelled"));
+    if (!["pending", "approved", "confirmed"].includes(od.status)) throw new Error(L("এই অর্ডারের ইনভয়েস আগেই হয়েছে বা বাতিল", "Already invoiced or cancelled"));
     const wasReserved = od.status === "approved";
+    // অ্যাডমিন ডেলিভারির সময় আইটেম বদলাতে পারে (opts.items) — শুধু রিজার্ভ-না-করা অর্ডারে নিরাপদ
+    const items = (opts.items && opts.items.length && !wasReserved) ? opts.items.map((it) => ({
+      productId: it.productId, name: it.name, size: it.size || "", spec: it.spec || "", brand: it.brand || "",
+      unit: it.unit || "pcs", qty: round2(it.qty), price: round2(it.price), discPct: Number(it.discPct) || 0,
+    })).filter((it) => it.productId && it.qty > 0) : od.items;
+    if (!items.length) throw new Error(L("অন্তত একটি পণ্য দরকার", "At least one item required"));
     const cRef = doc(db, "customers", od.customerId);
     const counterRef = doc(db, "counters", "invoice");
-    const need = {}; od.items.forEach((it) => { need[it.productId] = (need[it.productId] || 0) + Number(it.qty); });
+    const need = {}; items.forEach((it) => { need[it.productId] = (need[it.productId] || 0) + Number(it.qty); });
     const ids = Object.keys(need);
     const [c, counter, ...ps] = await Promise.all([tx.get(cRef), tx.get(counterRef), ...ids.map((id) => tx.get(doc(db, "products", id)))]);
     if (!c.exists()) throw new Error(L("কাস্টমার পাওয়া যায়নি", "Customer not found"));
@@ -179,7 +185,7 @@ export async function invoiceOrder(orderId, opts = {}) {
     const discountFlat = opts.discount != null ? Number(opts.discount) : (od.discountFlat != null ? od.discountFlat : (od.discount || 0));
     const discountPct = opts.discountPct != null ? Number(opts.discountPct) : (od.discountPct || 0);
     const delivery = opts.delivery != null ? Number(opts.delivery) : (od.delivery || 0);
-    const t = calcTotals(od.items, discountFlat, delivery, !!s.vatMode, s.vatRate, discountPct);
+    const t = calcTotals(items, discountFlat, delivery, !!s.vatMode, s.vatRate, discountPct);
     const paidNow = Math.min(round2(opts.paidNow || 0), t.total);
     const seq = (counter.exists() ? counter.data().seq || 0 : 0) + 1;
     const year = new Date().getFullYear();
@@ -195,7 +201,7 @@ export async function invoiceOrder(orderId, opts = {}) {
     const customerSnap = { shopName: cd.shopName, ownerName: cd.ownerName || "", mobile: cd.mobile, address: cd.address || "", areaName: cd.areaName || "", bin: cd.bin || "" };
     const inv = {
       no, seq, orderId, customerId: od.customerId, customer: customerSnap, srId: od.srId, srName: od.srName,
-      items: od.items, ...t, paidNow, payMethod: paidNow ? (opts.payMethod || "cash") : null,
+      items, ...t, paidNow, payMethod: paidNow ? (opts.payMethod || "cash") : null,
       prevDue, dueAfter, token, biz, status: "issued",
       createdBy: me(), createdByName: myName(), createdAt: serverTimestamp(), shareCount: 0,
     };
@@ -234,7 +240,7 @@ export async function invoiceOrder(orderId, opts = {}) {
       lastInvoiceAt: serverTimestamp(),
     });
     tx.update(oRef, {
-      status: "dispatched", invoiceNo: no, discount: t.discount, discountPct: t.discountPct, discountFlat: t.flatDiscount, delivery: t.delivery, subtotal: t.subtotal, vat: t.vat, total: t.total,
+      status: "dispatched", invoiceNo: no, items, discount: t.discount, discountPct: t.discountPct, discountFlat: t.flatDiscount, delivery: t.delivery, subtotal: t.subtotal, vat: t.vat, total: t.total,
       dispatchedBy: me(), dispatchedAt: serverTimestamp(), ...(wasReserved ? {} : { approvedBy: me(), approvedAt: serverTimestamp() }),
     });
     return { no, srId: od.srId, customerName: cd.shopName, total: t.total };

@@ -182,7 +182,7 @@ service cloud.firestore {
       allow read: if isAdmin()
         || (isSR() && resource.data.srId == uid())
         || (isCustomer() && resource.data.customerId == myCustomerId());
-      allow create: if incoming().status == 'pending'
+      allow create: if incoming().status in ['pending', 'confirmed']
         && incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 80
         && isNum(incoming().total) && incoming().total >= 0
         && incoming().createdBy == uid()

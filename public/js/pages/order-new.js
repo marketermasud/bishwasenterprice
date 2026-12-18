@@ -157,7 +157,7 @@ export default async function render({ el, setTitle, go, qs }) {
         customerId: customer.id, customerName: customer.shopName, customerMobile: customer.mobile, customerType: customer.type || "retailer", areaName: customer.areaName || "",
         items: its, subtotal: t.subtotal, vat: t.vat, total: t.total, delivery: t.delivery,
         discount: t.discount, discountFlat: Number($("#r-disc", m.el).value) || 0, discountPct: Number($("#r-discpct", m.el).value) || 0,
-        note: $("#r-note", m.el).value.trim(), status: "pending",
+        note: $("#r-note", m.el).value.trim(), status: "confirmed",
         overLimit: customer.creditLimit > 0 && (customer.balance || 0) + t.total > customer.creditLimit,
         createdBy: store.user.uid, createdByName: store.profile.name, createdByRole: admin ? "admin" : "sr", createdAt: serverTimestamp(),
       };

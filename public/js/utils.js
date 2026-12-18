@@ -234,7 +234,7 @@ export function statusBadge(st) {
   const map = {
     pending: ["amber", L("অপেক্ষমাণ", "Pending")], active: ["green", L("সক্রিয়", "Active")],
     suspended: ["red", L("স্থগিত", "Suspended")], rejected: ["red", L("বাতিল", "Rejected")],
-    approved: ["blue", L("অনুমোদিত", "Approved")], dispatched: ["green", L("ডেলিভারি/ইনভয়েস", "Invoiced")],
+    confirmed: ["blue", L("ডেলিভারি বাকি", "To deliver")], approved: ["blue", L("অনুমোদিত", "Approved")], dispatched: ["green", L("ডেলিভারি/ইনভয়েস", "Invoiced")],
     cancelled: ["gray", L("বাতিল", "Cancelled")], verified: ["green", L("যাচাইকৃত", "Verified")],
     needs_info: ["amber", L("তথ্য চাওয়া হয়েছে", "Info requested")], inactive: ["gray", L("নিষ্ক্রিয়", "Inactive")],
     deposited: ["blue", L("ব্যাংকে জমা", "Deposited")], cleared: ["green", L("ক্লিয়ার", "Cleared")], bounced: ["red", L("বাউন্স", "Bounced")],
