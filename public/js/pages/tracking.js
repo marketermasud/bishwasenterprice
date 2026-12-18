@@ -31,7 +31,7 @@ export default async function render({ el, setTitle }) {
     if (layer) {
       layer.clearLayers();
       const pts = [];
-      srs.filter((u) => u.lastLocation).forEach((u) => { const ll = [u.lastLocation.lat, u.lastLocation.lng]; pts.push(ll); window.L.marker(ll, { icon: pin(u.onDuty && fresh(u) ? "#0b6e4f" : "#8a9892", u.name.split(" ")[0]) }).addTo(layer).bindPopup(`<b>${esc(u.name)}</b><br>${fmtDate(u.lastLocation.at, true)}`); });
+      srs.filter((u) => u.lastLocation).forEach((u) => { const ll = [u.lastLocation.lat, u.lastLocation.lng]; pts.push(ll); window.L.marker(ll, { icon: pin(u.onDuty && fresh(u) ? "#1d5fa8" : "#8a9892", u.name.split(" ")[0]) }).addTo(layer).bindPopup(`<b>${esc(u.name)}</b><br>${fmtDate(u.lastLocation.at, true)}`); });
       visitsCache.forEach((v) => { pts.push([v.lat, v.lng]); window.L.circleMarker([v.lat, v.lng], { radius: 6, color: "#e0a12e", fillOpacity: .8 }).addTo(layer).bindPopup(`🏪 ${esc(v.customerName)}<br>${esc(v.srName)} · ${fmtDate(v.at, true)}`); });
       if (pts.length) map.fitBounds(pts, { padding: [30, 30], maxZoom: 14 });
     }

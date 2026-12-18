@@ -2,7 +2,7 @@ import { db, doc, onSnapshot, updateDoc, serverTimestamp, collection, query, whe
 import { store } from "../store.js";
 import { L, esc, $, $$, fmtDate, statusBadge, money, num, qtyFmt, toast, errMsg, openModal, confirmBox, startOfMonth, isoDay, normalizeBDMobile } from "../utils.js";
 import { pageHead, kv, avatar, stat, withBusy, opt, empty, skeleton } from "../ui.js";
-import { getAreas, audit, notify, srAccount, recordSalary, getSalaries, getSessions } from "../data.js";
+import { getAreas, audit, notify, srAccount, recordSalary, getSalaries, getSessions, commissionFor } from "../data.js";
 
 export default function render({ el, params, setTitle, go }) {
   setTitle(L("SR প্রোফাইল", "SR profile"));
@@ -20,7 +20,7 @@ export default function render({ el, params, setTitle, go }) {
         getCountFromServer(query(collection(db, "customers"), where("assignedSrId", "==", id))),
       ]);
       const coll = pay.data().t || 0;
-      const comm = (u.commissionBasis === "sales" ? (inv.data().t || 0) : coll) * (Number(u.commissionRate) || 0) / 100;
+      const comm = commissionFor(u, inv.data().t || 0, coll);
       box.innerHTML = `<div class="grid g4 keep2">
         ${stat(L("এই মাসে বিক্রি", "Sales this month"), money(inv.data().t || 0), "", "🧾", "blue")}
         ${stat(L("এই মাসে যাচাইকৃত কালেকশন", "Verified collection"), money(coll), "", "💳", "green")}
@@ -105,7 +105,7 @@ export default function render({ el, params, setTitle, go }) {
           [L("নির্ধারিত এলাকা", "Assigned areas"), esc((u.areaNames || []).join(", ")) || "—"],
           [L("বেতনের ধরন", "Salary type"), { fixed: L("নির্দিষ্ট বেতন", "Fixed"), commission: L("শুধু কমিশন", "Commission only"), both: L("বেতন + কমিশন", "Salary + commission") }[u.salaryType] || "—"],
           [L("মাসিক বেতন", "Monthly salary"), u.salary ? money(u.salary) : "—"],
-          [L("কমিশন", "Commission"), u.commissionRate ? `${num(u.commissionRate)}% ${u.commissionBasis === "sales" ? L("বিক্রির উপর", "of sales") : L("যাচাইকৃত কালেকশনের উপর", "of verified collections")}` : "—"],
+          [L("কমিশন", "Commission"), u.commissionRate ? `${num(u.commissionRate)}% ${u.commissionBasis === "sales" ? L("বিক্রির উপর", "of sales") : u.commissionBasis === "both" ? L("বিক্রি ও কালেকশন দুটোতেই", "of sales & collections") : L("যাচাইকৃত কালেকশনের উপর", "of verified collections")}` : "—"],
           [L("মাসিক টার্গেট", "Monthly target"), u.target ? money(u.target) : "—"],
           [L("অনুমোদন", "Approved"), u.approvedAt ? `${fmtDate(u.approvedAt)} · ${esc(u.approvedByName || "")}` : "—"],
           [L("শেষ লোকেশন", "Last location"), u.lastLocation ? `<a target="_blank" rel="noopener" href="https://maps.google.com/?q=${u.lastLocation.lat},${u.lastLocation.lng}">${L("ম্যাপে দেখুন", "View on map")}</a> · ${fmtDate(u.lastLocation.at, true)}` : "—"],
@@ -227,7 +227,7 @@ export default function render({ el, params, setTitle, go }) {
           <div class="field"><label>${L("মাসিক বেতন (৳)", "Monthly salary (৳)")}</label><input class="input" id="m-sal" type="number" min="0" value="${u.salary || 0}"></div>
           <div class="field"><label>${L("কমিশন %", "Commission %")}</label><input class="input" id="m-cr" type="number" min="0" max="100" step="0.1" value="${u.commissionRate ?? 1}"></div>
           <div class="field"><label>${L("কমিশনের ভিত্তি", "Commission basis")}</label><select class="input" id="m-cb">
-            ${opt("collection", L("যাচাইকৃত কালেকশন (প্রস্তাবিত)", "Verified collections (recommended)"), u.commissionBasis !== "sales")}${opt("sales", L("বিক্রি", "Sales"), u.commissionBasis === "sales")}</select></div>
+            ${opt("both", L("বিক্রি ও কালেকশন দুটোতেই (প্রস্তাবিত)", "Sales & collections (recommended)"), u.commissionBasis === "both")}${opt("collection", L("শুধু যাচাইকৃত কালেকশন", "Verified collections only"), u.commissionBasis === "collection")}${opt("sales", L("শুধু বিক্রি", "Sales only"), u.commissionBasis === "sales")}</select></div>
           <div class="field"><label>${L("মাসিক বিক্রির টার্গেট (৳)", "Monthly sales target (৳)")}</label><input class="input" id="m-tg" type="number" min="0" value="${u.target || 0}"></div>
         </div>`,
       footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="m-ok">${isApprove ? L("অনুমোদন দিন", "Approve") : L("সংরক্ষণ", "Save")}</button>`,

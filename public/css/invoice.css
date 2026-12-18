@@ -2,7 +2,7 @@
 .inv-scaler{width:100%;overflow:hidden;position:relative}
 .inv-scaler>.inv-sheet{transform-origin:top left}
 .inv-sheet{
-  --ib:#0b6e4f; --ib2:#e0a12e; --iink:#16231e; --imut:#66756f; --iline:#dfe6e2;
+  --ib:#1d5fa8; --ib2:#e0a12e; --iink:#16202e; --imut:#66758a; --iline:#dfe4ec;
   width:210mm; min-height:297mm; background:#fff; color:var(--iink);
   font-family:"Hind Siliguri","Noto Sans Bengali",system-ui,sans-serif; font-size:10.5pt; line-height:1.45;
   padding:0; position:relative; box-shadow:0 10px 40px rgba(0,0,0,.12); margin:0 auto; display:flex; flex-direction:column;

@@ -2,7 +2,7 @@ import { db, collection, query, where, orderBy, limit, getDocs, getAggregateFrom
 import { store, isAdmin } from "../store.js";
 import { L, esc, $, $$, money, fmtDate, num, statusBadge, startOfDay, startOfMonth, loadScript, errMsg, getLang, toast, firstName, downloadFile, isoDay, round2 } from "../utils.js";
 import { stat, empty, skeleton, avatar } from "../ui.js";
-import { getActiveSRs, available } from "../data.js";
+import { getActiveSRs, available, commissionFor, salaryPaidForMonth } from "../data.js";
 import { rangeBar, wireRangeBar, rangeWheres } from "../range.js";
 
 const TS = (d) => Timestamp.fromDate(d);
@@ -25,7 +25,7 @@ async function lineChart(canvas, labels, sets) {
   Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
   return new Chart(canvas, {
     type: "bar",
-    data: { labels, datasets: sets.map((s, i) => ({ label: s.label, data: s.data, backgroundColor: i ? "#e0a12e" : "#0b6e4f", borderRadius: 5, maxBarThickness: 18 })) },
+    data: { labels, datasets: sets.map((s, i) => ({ label: s.label, data: s.data, backgroundColor: i ? "#e0a12e" : "#1d5fa8", borderRadius: 5, maxBarThickness: 18 })) },
     options: {
       responsive: true, maintainAspectRatio: false, animation: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 600 },
       plugins: { legend: { position: "bottom", labels: { boxWidth: 10, usePointStyle: true } }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${money(c.parsed.y)}` } } },
@@ -217,7 +217,7 @@ async function srDash({ el }) {
   const month = startOfMonth();
   el.innerHTML = `
     <div class="page-head"><div><h1>${greet()}, ${esc(firstName(p.name))} 👋</h1><div class="muted small">📍 ${esc((p.areaNames || []).join(", ") || L("এলাকা দেওয়া হয়নি", "No area assigned"))}</div></div></div>
-    <div class="card mb" id="duty"></div>
+    <div id="salcard" class="mb"></div>
     ${rangeBar("month")}
     <div class="period-note muted small mb" id="pnote"></div>
     <div id="kpi">${skeleton(2)}</div>
@@ -228,16 +228,8 @@ async function srDash({ el }) {
       <div class="card"><div class="card-head"><h3>${L("সাম্প্রতিক লেনদেন", "Recent activity")}</h3></div><div id="recent">${skeleton(3)}</div></div>
     </div>`;
 
-  // ডিউটি/লোকেশন (স্বচ্ছ — SR নিজে দেখে ও বন্ধ করতে পারে)
-  const { startDuty, stopDuty, onDuty } = await import("../app.js");
-  const paintDuty = () => {
-    const on = onDuty();
-    $("#duty", el).innerHTML = `<div class="row-between"><div><b>${on ? "🟢 " + L("কাজ চলছে — লোকেশন অফিসে শেয়ার হচ্ছে", "On duty — location shared with office") : "⚪ " + L("লোকেশন বন্ধ আছে", "Location off")}</b>
-      <div class="small muted">${L("কাজের সময় অ্যাপ খোলা থাকলে লোকেশন নিজে থেকে চালু হয়; শুধু অফিস দেখে। চাইলে আজকের মতো বন্ধ রাখতে পারেন।", "Location turns on automatically while the app is open during work; only the office sees it. You can pause it for today.")}</div></div>
-      <button class="btn ${on ? "btn-ghost" : "btn-primary"}" id="duty-btn">${on ? "⏸ " + L("আজকের মতো বন্ধ", "Pause today") : "▶ " + L("আবার চালু", "Resume")}</button></div>`;
-    $("#duty-btn", el).onclick = async () => { if (onDuty()) await stopDuty(true); else startDuty(); setTimeout(paintDuty, 300); };
-  };
-  paintDuty();
+  // SR-এর বেতন ও কমিশন — চলতি মাসের হিসাব (বেসিক, অর্জিত কমিশন, পরিশোধ, বাকি)
+  loadSalaryCard(el, p, uid);
 
   const inv = collection(db, "invoices"), pay = collection(db, "payments");
   const mine = where("srId", "==", uid);
@@ -301,4 +293,42 @@ async function srDash({ el }) {
     ].sort((a, b) => b.t - a.t).slice(0, 8);
     $("#recent", el).innerHTML = items.length ? `<div class="list">${items.map((x) => x.h).join("")}</div>` : empty(L("এখনও কিছু নেই — প্রথম অর্ডারটি নিন!", "Nothing yet — take your first order!"), "🚀");
   } catch (e) { console.warn(e); }
+}
+
+// SR নিজের চলতি-মাসের বেতন হিসাব দেখে: বেসিক, অর্জিত কমিশন, এ পর্যন্ত পরিশোধ, ও বাকি
+async function loadSalaryCard(el, p, uid) {
+  const box = $("#salcard", el); if (!box) return;
+  box.innerHTML = `<div class="card">${skeleton(1)}</div>`;
+  const m0 = Timestamp.fromDate(startOfMonth());
+  const monthKey = isoDay().slice(0, 7);
+  const monthName = new Date().toLocaleDateString(getLang() === "en" ? "en-US" : "bn-BD", { month: "long", year: "numeric" });
+  try {
+    const [sales, coll, paid] = await Promise.all([
+      sumQ(query(collection(db, "invoices"), where("srId", "==", uid), where("createdAt", ">=", m0)), "total"),
+      sumQ(query(collection(db, "payments"), where("srId", "==", uid), where("status", "==", "verified"), where("verifiedAt", ">=", m0)), "amount"),
+      salaryPaidForMonth(uid, monthKey),
+    ]);
+    const type = p.salaryType || "both";
+    const basic = type === "commission" ? 0 : (Number(p.salary) || 0);
+    const comm = commissionFor(p, sales, coll);
+    const due = round2(basic + comm);
+    const remaining = round2(due - paid);
+    const basisTxt = { sales: L("বিক্রির উপর", "on sales"), both: L("বিক্রি ও কালেকশন দুটোতেই", "on sales & collections") }[p.commissionBasis] || L("কালেকশনের উপর", "on collections");
+    box.innerHTML = `<div class="card">
+      <div class="card-head"><h3>💵 ${L("আমার বেতন", "My salary")} · ${esc(monthName)}</h3>
+        ${remaining > 0 ? `<span class="badge badge-amber">${L("বাকি", "Due")} ${money(remaining)}</span>` : paid > 0 ? `<span class="badge badge-green">${L("পরিশোধিত", "Paid up")}</span>` : ""}</div>
+      <div class="grid g4 keep2">
+        ${stat(L("বেসিক বেতন", "Basic salary"), basic ? money(basic) : "—", type === "commission" ? L("শুধু কমিশন", "commission only") : "", "🪪", "blue")}
+        ${stat(L("অর্জিত কমিশন", "Commission earned"), money(comm), `${num(p.commissionRate || 0)}% · ${basisTxt}`, "★", "green")}
+        ${stat(L("এ মাসে পরিশোধ হয়েছে", "Paid so far"), money(paid), "", "🏦", "green")}
+        ${stat(L("এখনও বাকি", "Still due"), money(remaining < 0 ? 0 : remaining), remaining < 0 ? L("অগ্রিম ", "Advance ") + money(-remaining) : "", "⏳", remaining > 0 ? "amber" : "green")}
+      </div>
+      <div class="notice notice-blue small mt">ℹ ${L(
+        `মোট প্রাপ্য = বেসিক ৳${num(money(basic, false))} + কমিশন ৳${num(money(comm, false))} = ৳${num(money(due, false))}। এ পর্যন্ত পেয়েছেন ৳${num(money(paid, false))}, বাকি ৳${num(money(remaining < 0 ? 0 : remaining, false))}। বিক্রি বা কালেকশন বাড়লে কমিশনও বাড়বে।`,
+        `Total due = basic ৳${num(money(basic, false))} + commission ৳${num(money(comm, false))} = ৳${num(money(due, false))}. Received ৳${num(money(paid, false))} so far, ৳${num(money(remaining < 0 ? 0 : remaining, false))} remaining. Commission grows as your sales or collections grow.`)}</div>
+    </div>`;
+  } catch (e) {
+    console.warn(e);
+    box.innerHTML = `<div class="card"><div class="notice notice-amber small">${esc(errMsg(e))}</div></div>`;
+  }
 }

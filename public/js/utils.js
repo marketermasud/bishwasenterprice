@@ -94,7 +94,7 @@ export function errMsg(e) {
     "permission-denied": L("এই কাজের অনুমতি নেই", "Permission denied"),
     "unavailable": L("সার্ভারে পৌঁছানো যাচ্ছে না — ইন্টারনেট দেখুন", "Server unreachable — check internet"),
     "resource-exhausted": L("আজকের ফ্রি সীমা শেষ — কাল আবার চলবে", "Daily free quota reached"),
-    "failed-precondition": L("ডাটাবেস ইনডেক্স তৈরি হচ্ছে বা নেই — README দেখুন", "Missing index — see README"),
+    "failed-precondition": L("তথ্য প্রস্তুত হচ্ছে — একটু পরে আবার চেষ্টা করুন।", "Data is being prepared — please try again shortly."),
   };
   if (map[code]) return map[code];
   return e?.message || String(e);
@@ -238,6 +238,7 @@ export function statusBadge(st) {
     cancelled: ["gray", L("বাতিল", "Cancelled")], verified: ["green", L("যাচাইকৃত", "Verified")],
     needs_info: ["amber", L("তথ্য চাওয়া হয়েছে", "Info requested")], inactive: ["gray", L("নিষ্ক্রিয়", "Inactive")],
     deposited: ["blue", L("ব্যাংকে জমা", "Deposited")], cleared: ["green", L("ক্লিয়ার", "Cleared")], bounced: ["red", L("বাউন্স", "Bounced")],
+    received: ["green", L("রিসিভ হয়েছে", "Received")], returning: ["amber", L("ফেরত — রিসিভের অপেক্ষায়", "Return — awaiting receipt")],
   };
   const [c, t] = map[st] || ["gray", st || "—"];
   return `<span class="badge badge-${c}">${t}</span>`;

@@ -1,8 +1,8 @@
-import { db, doc, setDoc, getDocs, collection, query, orderBy, limit, serverTimestamp, deleteField } from "../firebase.js";
+import { db, auth, doc, setDoc, getDocs, collection, query, orderBy, limit, serverTimestamp, deleteField, EmailAuthProvider, reauthenticateWithCredential, sendPasswordResetEmail } from "../firebase.js";
 import { store, logoHTML, DEFAULT_SETTINGS } from "../store.js";
-import { L, esc, $, $$, toast, errMsg, compressImage, downloadFile, fmtDate, isoDay } from "../utils.js";
+import { L, esc, $, $$, toast, errMsg, compressImage, downloadFile, fmtDate, isoDay, openModal, confirmBox } from "../utils.js";
 import { pageHead, withBusy } from "../ui.js";
-import { audit } from "../data.js";
+import { audit, hasResetPin, setResetPin, factoryReset } from "../data.js";
 
 const BACKUP_COLLECTIONS = ["settings", "users", "areas", "customers", "customer_phones", "products", "product_costs", "stock_moves", "orders", "invoices", "payments", "ledger", "deposits", "visits", "counters", "audit_logs"];
 
@@ -63,9 +63,22 @@ export default function render({ el, setTitle, qs }) {
         ${s.lastBackupAt ? `<p class="small mt">${L("শেষ ব্যাকআপ", "Last backup")}: ${fmtDate(s.lastBackupAt, true)}</p>` : ""}
       </div>`;
     if (tab === "audit") body = `<div class="card"><div class="card-head"><h3>${L("অডিট লগ (সাম্প্রতিক ১০০)", "Audit log (latest 100)")}</h3></div><div id="audit">…</div></div>`;
+    if (tab === "danger") body = `
+      <div class="card"><div class="card-head"><h3>🔐 ${L("রিসেট PIN", "Reset PIN")}</h3></div>
+        <p class="small muted">${L("ডেটা মুছে ফেলার কাজটি এই PIN দিয়ে সুরক্ষিত। ৪–৮ অঙ্কের একটি PIN রাখুন।", "The data-wipe action is protected by this PIN. Use a 4–8 digit PIN.")}</p>
+        <div id="pin-state" class="small mb">…</div>
+        <div class="row"><button class="btn btn-ghost" id="set-pin">🔑 ${L("PIN সেট / পরিবর্তন", "Set / change PIN")}</button>
+          <button class="btn btn-ghost" id="forgot-pin">${L("PIN ভুলে গেছেন?", "Forgot PIN?")}</button></div>
+      </div>
+      <div class="card mt" style="border:1.5px solid var(--red-50)">
+        <div class="card-head"><h3 style="color:var(--red)">🧹 ${L("সব ডেটা মুছে ফেলুন (রিসেট)", "Clear all data (reset)")}</h3></div>
+        <p class="small">${L("টেস্ট শেষে লাইভে যাওয়ার আগে সব অর্ডার, ইনভয়েস, কালেকশন, কাস্টমার, SR/কাস্টমার অ্যাকাউন্ট ইত্যাদি মুছে পরিষ্কার শুরু করতে এটি ব্যবহার করুন।", "Use this to wipe all orders, invoices, collections, customers, SR/customer accounts etc. for a clean start before going live.")}</p>
+        <div class="notice notice-amber small mb">⚠ ${L("যা থাকবে: ব্যবসার সেটিংস, লোগো ও আপনার (Super Admin) অ্যাকাউন্ট। যা মুছবে ফিরবে না — আগে ব্যাকআপ নিন।", "Kept: business settings, logo and your Super Admin account. Deleted data cannot be recovered — take a backup first.")}</div>
+        <button class="btn btn-danger" id="wipe">🧹 ${L("সব ডেটা মুছে ফেলুন", "Clear all data")}</button>
+      </div>`;
 
     el.innerHTML = pageHead(L("সেটিংস", "Settings")) + `
-      <div class="tabs">${[["biz", L("ব্যবসার প্রোফাইল", "Business profile")], ["inv", L("ইনভয়েস ও VAT", "Invoice & VAT")], ["backup", L("ব্যাকআপ", "Backup")], ["audit", L("অডিট লগ", "Audit log")]]
+      <div class="tabs">${[["biz", L("ব্যবসার প্রোফাইল", "Business profile")], ["inv", L("ইনভয়েস ও VAT", "Invoice & VAT")], ["backup", L("ব্যাকআপ", "Backup")], ["audit", L("অডিট লগ", "Audit log")], ["danger", L("রিসেট", "Reset")]]
         .map(([k, t]) => `<button class="tab ${tab === k ? "on" : ""}" data-t="${k}">${t}</button>`).join("")}</div>
       <div style="max-width:860px">${body}</div>`;
     $$("[data-t]", el).forEach((b) => (b.onclick = () => { tab = b.dataset.t; paint(); }));
@@ -117,7 +130,85 @@ export default function render({ el, setTitle, qs }) {
       } catch (e) { log.textContent = ""; toast(errMsg(e), "err"); }
     });
     if (tab === "audit") loadAudit();
+    if (tab === "danger") wireDanger();
   };
+
+  async function reauth() {
+    // পরিচয় যাচাই: অ্যাকাউন্টের পাসওয়ার্ড (ইমেইল থেকে রিসেটযোগ্য) চেয়ে নিশ্চিত হই — PIN ভুলে গেলেও এভাবে নতুন PIN রাখা যায়
+    return new Promise((resolve) => {
+      const m = openModal({
+        title: L("পরিচয় নিশ্চিত করুন", "Confirm it's you"), size: "sm",
+        body: `<p class="small muted">${L("নিরাপত্তার জন্য আপনার অ্যাকাউন্টের পাসওয়ার্ড দিন।", "For security, enter your account password.")}</p>
+          <div class="field"><label class="req">${L("অ্যাকাউন্ট পাসওয়ার্ড", "Account password")}</label><input class="input" id="ra-pw" type="password" autocomplete="current-password"></div>
+          <p class="tiny muted">${L("পাসওয়ার্ড মনে নেই? নিচের “রিসেট ইমেইল পাঠান” দিয়ে ইমেইলে লিংক নিন, পাসওয়ার্ড বদলে আবার চেষ্টা করুন।", "Forgot it? Use “Send reset email” to get a link by email, change it, then try again.")}</p>
+          <button class="btn btn-ghost btn-sm" id="ra-reset" type="button">✉ ${L("রিসেট ইমেইল পাঠান", "Send reset email")}</button>`,
+        footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="ra-ok">${L("নিশ্চিত", "Confirm")}</button>`,
+        onClose: () => resolve(false),
+      });
+      $("#ra-reset", m.el).onclick = async () => { try { await sendPasswordResetEmail(auth, store.profile.email); toast(L("ইমেইলে রিসেট লিংক পাঠানো হয়েছে", "Reset link sent to your email")); } catch (e) { toast(errMsg(e), "err"); } };
+      $("#ra-ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
+        const pw = $("#ra-pw", m.el).value;
+        if (!pw) return toast(L("পাসওয়ার্ড দিন", "Enter password"), "err");
+        try {
+          await reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(store.profile.email, pw));
+          m._resolved = true; m.close(); resolve(true);
+        } catch (er) { toast(errMsg(er), "err"); }
+      });
+    });
+  }
+
+  async function wireDanger() {
+    const st = $("#pin-state", el);
+    const pinSet = await hasResetPin().catch(() => false);
+    if (st) st.innerHTML = pinSet
+      ? `<span class="badge badge-green">✓ ${L("PIN সেট করা আছে", "PIN is set")}</span>`
+      : `<span class="badge badge-amber">${L("এখনও PIN সেট করা হয়নি", "No PIN set yet")}</span> <span class="muted">— ${L("ডেটা মুছতে হলে আগে একটি PIN রাখুন।", "set one before you can wipe data.")}</span>`;
+
+    const setPin = async (requireReauth) => {
+      if (requireReauth && !(await reauth())) return;
+      const m = openModal({
+        title: L("রিসেট PIN সেট করুন", "Set reset PIN"), size: "sm",
+        body: `<div class="field"><label class="req">${L("নতুন PIN (৪–৮ অঙ্ক)", "New PIN (4–8 digits)")}</label><input class="input" id="p1" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"></div>
+          <div class="field"><label class="req">${L("আবার দিন", "Confirm PIN")}</label><input class="input" id="p2" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"></div>`,
+        footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="p-ok">${L("সংরক্ষণ", "Save")}</button>`,
+      });
+      $("#p-ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
+        const a = $("#p1", m.el).value, b = $("#p2", m.el).value;
+        if (!/^\d{4,8}$/.test(a)) return toast(L("৪–৮ অঙ্কের PIN দিন", "Enter a 4–8 digit PIN"), "err");
+        if (a !== b) return toast(L("দুটি PIN মিলছে না", "PINs do not match"), "err");
+        try { await setResetPin(a); toast(L("PIN সংরক্ষিত হয়েছে", "PIN saved")); m.close(); wireDanger(); } catch (er) { toast(errMsg(er), "err"); }
+      });
+    };
+
+    const sp = $("#set-pin", el); if (sp) sp.onclick = () => setPin(pinSet); // আগে PIN থাকলে পরিচয় যাচাই করে বদলাতে হবে
+    const fp = $("#forgot-pin", el); if (fp) fp.onclick = () => setPin(true); // ভুলে গেলে: পরিচয় যাচাই (ইমেইল-নির্ভর) করে নতুন PIN
+
+    const wipe = $("#wipe", el);
+    if (wipe) wipe.onclick = async () => {
+      if (!pinSet) return toast(L("আগে রিসেট PIN সেট করুন", "Set a reset PIN first"), "err");
+      const CONFIRM = L("মুছুন", "DELETE");
+      const m = openModal({
+        title: `🧹 ${L("সব ডেটা মুছে ফেলুন", "Clear all data")}`, size: "sm",
+        body: `<div class="notice notice-red small mb">⚠ ${L("এটি ফেরানো যাবে না। সব অর্ডার, ইনভয়েস, কালেকশন, লেজার, কাস্টমার এবং SR/কাস্টমার অ্যাকাউন্ট মুছে যাবে।", "This cannot be undone. All orders, invoices, collections, ledger, customers and SR/customer accounts will be deleted.")}</div>
+          <label class="check mb"><input type="checkbox" id="w-master"> ${L("প্রোডাক্ট ও এলাকাও মুছে ফেলুন", "Also delete products & areas")}</label>
+          <div class="field"><label class="req">${L("রিসেট PIN", "Reset PIN")}</label><input class="input" id="w-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off"></div>
+          <div class="field"><label class="req">${L(`নিশ্চিত করতে লিখুন: ${CONFIRM}`, `Type ${CONFIRM} to confirm`)}</label><input class="input" id="w-confirm" autocomplete="off"></div>
+          <div id="w-log" class="small muted"></div>`,
+        footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-danger" id="w-ok">🧹 ${L("চিরতরে মুছে ফেলুন", "Delete permanently")}</button>`,
+      });
+      $("#w-ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
+        const pin = $("#w-pin", m.el).value, conf = $("#w-confirm", m.el).value.trim();
+        if (conf !== CONFIRM) return toast(L(`“${CONFIRM}” লিখে নিশ্চিত করুন`, `Type “${CONFIRM}” to confirm`), "err");
+        const includeMaster = $("#w-master", m.el).checked;
+        const log = $("#w-log", m.el);
+        try {
+          await factoryReset({ pin, includeMaster, onProgress: (c) => { log.textContent = L("মুছছে: ", "Deleting: ") + c; } });
+          log.textContent = ""; toast(L("সব ডেটা মুছে ফেলা হয়েছে ✓ — পরিষ্কার শুরু", "All data cleared ✓ — fresh start")); m.close();
+          setTimeout(() => location.reload(), 800);
+        } catch (er) { toast(errMsg(er), "err"); }
+      });
+    };
+  }
   async function loadAudit() {
     try {
       const s = await getDocs(query(collection(db, "audit_logs"), orderBy("at", "desc"), limit(100)));

@@ -27,6 +27,7 @@ const ROUTES = [
   { path: "/cash", page: "cash", role: "admin" },
   { path: "/tracking", page: "tracking", role: "admin" },
   { path: "/notifications", page: "notifications", role: "any" },
+  { path: "/notices", page: "notices", role: "any" },
   { path: "/settings", page: "settings", role: "admin" },
   { path: "/profile", page: "profile", role: "any" },
 ];
@@ -64,6 +65,7 @@ function navItems() {
     { to: "/areas", i: "📍", t: L("এলাকা", "Areas") },
     { to: "/tracking", i: "🛰", t: L("SR লোকেশন ও ভিজিট", "SR tracking") },
     { sec: L("সিস্টেম", "System") },
+    { to: "/notices", i: "📢", t: L("নোটিশ বোর্ড", "Notice board") },
     { to: "/notifications", i: "🔔", t: L("নোটিফিকেশন", "Notifications") },
     { to: "/settings", i: "⚙", t: L("সেটিংস ও ব্যাকআপ", "Settings & backup") },
     { to: "/profile", i: "👤", t: L("আমার প্রোফাইল", "My profile") },
@@ -78,6 +80,7 @@ function navItems() {
     { to: "/customers", i: "🏪", t: L("আমার কাস্টমার", "My customers") },
     { to: "/products", i: "📦", t: L("স্টক দেখুন", "Stock") },
     { sec: L("অন্যান্য", "Other") },
+    { to: "/notices", i: "📢", t: L("নোটিশ", "Notices"), cnt: "notices" },
     { to: "/notifications", i: "🔔", t: L("নোটিফিকেশন", "Notifications") },
     { to: "/profile", i: "👤", t: L("আমার প্রোফাইল", "My profile") },
   ];
@@ -99,7 +102,7 @@ function bottomItems() {
   ];
 }
 
-const counts = { orders: 0, payments: 0, srs: 0, notif: 0 };
+const counts = { orders: 0, payments: 0, srs: 0, notif: 0, notices: 0 };
 let countUnsubs = [];
 function startCounters() {
   countUnsubs.forEach((u) => u()); countUnsubs = []; counts._init = false;
@@ -118,8 +121,14 @@ function startCounters() {
       counts._init = true; counts.notif = s.size; paintCounts();
     }, () => {}));
   if (isAdmin()) {
-    countUnsubs.push(onSnapshot(query(collection(db, "orders"), where("status", "==", "pending"), limit(99)), (s) => { counts.orders = s.size; paintCounts(); }, () => {}));
+    // ডেলিভারি/অনুমোদনের অপেক্ষায় থাকা সব অর্ডার গুনি (SR-এর সরাসরি অর্ডার confirmed অবস্থায় আসে)
+    countUnsubs.push(onSnapshot(query(collection(db, "orders"), where("status", "in", ["pending", "confirmed", "approved"]), limit(99)), (s) => { counts.orders = s.size; paintCounts(); }, () => {}));
     countUnsubs.push(onSnapshot(query(collection(db, "users"), where("status", "==", "pending"), limit(99)), (s) => { counts.srs = s.size; paintCounts(); }, () => {}));
+  } else {
+    // SR: অদেখা নোটিশের সংখ্যা ব্যাজে দেখাই
+    countUnsubs.push(onSnapshot(query(collection(db, "notices"), limit(99)), (s) => {
+      counts.notices = s.docs.filter((d) => !((d.data().seenBy || []).includes(me))).length; paintCounts();
+    }, () => {}));
   }
 }
 function paintCounts() {
@@ -141,8 +150,8 @@ function buildLayout() {
       <div class="side-foot">
         <a href="#/profile" id="sb-av">${p.photo ? `<img class="avatar" src="${p.photo}" alt="">` : `<span class="avatar">${esc(initials(p.name))}</span>`}</a>
         <div style="flex:1;min-width:0"><div id="sb-uname" style="color:#fff;font-weight:600;font-size:.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.name)}</div>
-        <div class="tiny" style="color:#8fb3a5">${esc(p.email || "")}</div></div>
-        <button class="icon-btn" id="logout-btn" title="${L("লগআউট", "Logout")}" style="color:#cfe1da">⎋</button>
+        <div class="tiny" style="color:#8fa8c8">${esc(p.email || "")}</div></div>
+        <button class="icon-btn" id="logout-btn" title="${L("লগআউট", "Logout")}" style="color:#cfddf0">⎋</button>
       </div>
     </aside>
     <div class="scrim" id="scrim"></div>
@@ -151,7 +160,6 @@ function buildLayout() {
       <header class="topbar">
         <button class="icon-btn menu-btn" id="menu-btn" aria-label="menu">☰</button>
         <div class="ttl" id="page-title"></div>
-        <span id="track-ind" class="badge badge-green hide" title="${L("লোকেশন শেয়ার চালু", "Location sharing on")}">📍 ${L("কাজ চলছে", "On duty")}</span>
         <button class="lang-switch" id="lang-btn">${getLang() === "bn" ? "EN" : "বাং"}</button>
         <a class="icon-btn" href="#/notifications" aria-label="notifications">🔔<span class="dot-cnt hide" data-cnt="notif"></span></a>
       </header>

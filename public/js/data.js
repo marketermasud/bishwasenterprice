@@ -354,6 +354,60 @@ export async function adjustCustomer(customerId, amount, kind, note) {
   audit("customer.adjust", customerId, { amount, kind, note });
 }
 
+// ===== পণ্য ফেরত (SR তোলে, Super Admin রিসিভ/অনুমোদন করলে তবেই কাস্টমারের বকেয়া কমে) =====
+// pending অবস্থায় কাস্টমারের ব্যালান্সে কিছুই হয় না; Super Admin "রিসিভ" করলে ক্রেডিট নোট হিসেবে লেজারে ওঠে।
+export async function createReturn({ customerId, customerName, srId, srName, amount, note }) {
+  amount = round2(amount);
+  if (amount <= 0) throw new Error(L("টাকার পরিমাণ দিন", "Enter an amount"));
+  const id = "RET-" + Date.now().toString(36).toUpperCase() + "-" + randomId(5);
+  await setDoc(doc(db, "returns", id), {
+    customerId, customerName: customerName || "", srId: srId || null, srName: srName || "",
+    amount, note: (note || "").trim(), status: "pending",
+    createdBy: me(), createdByName: myName(), createdByRole: isAdmin() ? "admin" : "sr", createdAt: serverTimestamp(),
+  });
+  if (!isAdmin()) await notify("admin", L("নতুন পণ্য ফেরত — রিসিভের অপেক্ষায়", "New product return — awaiting receipt"), `${customerName} — ৳${amount}`, `#/customers/${customerId}`);
+  audit("return.create", id, { customerId, amount });
+  return id;
+}
+
+export async function receiveReturn(returnId) {
+  const r = await runTransaction(db, async (tx) => {
+    const rRef = doc(db, "returns", returnId);
+    const rs = await tx.get(rRef);
+    if (!rs.exists()) throw new Error(L("ফেরত পাওয়া যায়নি", "Return not found"));
+    const rd = rs.data();
+    if (rd.status !== "pending") throw new Error(L("এই ফেরত আগেই প্রসেস হয়েছে", "Already processed"));
+    const cRef = doc(db, "customers", rd.customerId);
+    const c = await tx.get(cRef);
+    if (!c.exists()) throw new Error(L("কাস্টমার পাওয়া যায়নি", "Customer not found"));
+    const cd = c.data();
+    const nb = round2((cd.balance || 0) - rd.amount);
+    tx.update(cRef, { balance: nb });
+    tx.set(doc(collection(db, "ledger")), {
+      customerId: rd.customerId, srId: rd.srId || cd.assignedSrId || null, type: "credit_note", ref: returnId,
+      debit: 0, credit: rd.amount, balanceAfter: nb, note: L("পণ্য ফেরত", "Product return") + (rd.note ? " — " + rd.note : ""), by: me(), at: serverTimestamp(),
+    });
+    tx.update(rRef, { status: "received", balanceAfter: nb, receivedBy: me(), receivedByName: myName(), receivedAt: serverTimestamp() });
+    return { ...rd, nb };
+  });
+  if (r.srId && r.srId !== me()) notify(r.srId, L("পণ্য ফেরত অনুমোদিত হয়েছে", "Product return approved"), `${r.customerName} — ৳${r.amount}`, `#/customers/${r.customerId}`);
+  audit("return.receive", returnId, { amount: r.amount });
+  return r;
+}
+
+export async function rejectReturn(returnId, reason) {
+  const rs = await getDoc(doc(db, "returns", returnId));
+  if (!rs.exists() || rs.data().status !== "pending") throw new Error(L("এই ফেরত আর অপেক্ষমাণ নেই", "Not pending"));
+  await updateDoc(doc(db, "returns", returnId), { status: "rejected", rejectReason: reason || "", rejectedBy: me(), rejectedByName: myName(), rejectedAt: serverTimestamp() });
+  if (rs.data().srId && rs.data().srId !== me()) notify(rs.data().srId, L("পণ্য ফেরত বাতিল", "Return rejected"), `${rs.data().customerName}: ${reason || ""}`, `#/customers/${rs.data().customerId}`);
+  audit("return.reject", returnId, { reason });
+}
+
+export async function getReturns(customerId) {
+  const s = await getDocs(query(collection(db, "returns"), where("customerId", "==", customerId), orderBy("createdAt", "desc"), limit(100)));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
 export async function logInvoiceShare(invoiceNo, toNumber) {
   try {
     const ref = doc(db, "invoices", invoiceNo);
@@ -389,6 +443,21 @@ export async function srAccount(srId) {
   }));
   const products = Object.values(byProduct).sort((a, b) => b.value - a.value);
   return { invoices, payments, deposits, customers, goods, collected, deposited, marketDue, products };
+}
+
+// ===== কমিশন হিসাব =====
+// কমিশন বিক্রি, কালেকশন বা দুটোর উপরেই হতে পারে (basis)। "both" হলে বিক্রি + কালেকশন দুটোতেই যুক্ত হয়।
+export function commissionFor(profile, sales = 0, collected = 0) {
+  const rate = Number(profile?.commissionRate) || 0;
+  if (!rate) return 0;
+  const basis = profile?.commissionBasis || "both";
+  const base = basis === "sales" ? sales : basis === "collection" ? collected : (sales + collected);
+  return round2(base * rate / 100);
+}
+// চলতি মাসে এই SR-কে যত বেতন/পারিশ্রমিক পরিশোধ হয়েছে (forMonth = "YYYY-MM")
+export async function salaryPaidForMonth(srId, monthKey) {
+  const sals = await getSalaries(srId);
+  return round2(sals.filter((s) => (s.forMonth || "") === monthKey).reduce((a, s) => a + (s.amount || 0), 0));
 }
 
 // ===== SR-এর বেতন / পারিশ্রমিক পরিশোধ (salaries কালেকশন — rules-এ যোগ করতে হবে) =====
@@ -547,6 +616,71 @@ export async function customerReportPayment({ customerId, customerName, amount, 
   await notify("admin", L("কাস্টমার পেমেন্ট জানিয়েছে", "Customer reported a payment"), `${customerName} — ৳${amount} (${method})`, "#/payments");
   audit("payment.customer_report", id, { customerId, amount, method });
   return id;
+}
+
+// ===== সিস্টেম রিসেট / ডেটা মুছে ফেলা (শুধু Super Admin — PIN দিয়ে) =====
+// টেস্ট ডেটা মুছে লাইভে যাওয়ার জন্য। স্বাভাবিক অবস্থায় ইনভয়েস/লেজার মোছা বন্ধ;
+// শুধু Super Admin PIN দিয়ে wipeArmed চালু করলে rules সাময়িকভাবে মুছতে দেয়, শেষে আবার বন্ধ হয়।
+const CTRL = () => doc(db, "system", "control");
+const WIPE_COLLECTIONS = ["orders", "invoices", "public_invoices", "payments", "ledger", "deposits", "salaries", "visits", "returns", "notifications", "notices", "stock_moves", "customer_phones", "customers", "customer_invites", "audit_logs", "counters"];
+const WIPE_MASTER = ["products", "areas"];
+
+async function sha256Hex(str) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+export async function getControl() {
+  const s = await getDoc(CTRL());
+  return s.exists() ? s.data() : {};
+}
+export async function hasResetPin() {
+  return !!(await getControl()).pinHash;
+}
+export async function setResetPin(pin) {
+  if (!/^\d{4,8}$/.test(pin)) throw new Error(L("৪–৮ অঙ্কের PIN দিন", "Enter a 4–8 digit PIN"));
+  const salt = randomId(16);
+  const pinHash = await sha256Hex(salt + ":" + pin);
+  await setDoc(CTRL(), { pinHash, pinSalt: salt, wipeArmed: false, pinSetAt: serverTimestamp(), pinSetBy: me() }, { merge: true });
+  audit("system.pin_set", "control");
+}
+export async function verifyResetPin(pin) {
+  const d = await getControl();
+  if (!d.pinHash) throw new Error(L("আগে একটি রিসেট PIN সেট করুন", "Set a reset PIN first"));
+  return (await sha256Hex((d.pinSalt || "") + ":" + pin)) === d.pinHash;
+}
+
+async function batchedDelete(refs) {
+  for (let i = 0; i < refs.length; i += 400) {
+    const b = writeBatch(db);
+    refs.slice(i, i + 400).forEach((r) => b.delete(r));
+    await b.commit();
+  }
+}
+async function deleteCollection(col) {
+  while (true) {
+    const snap = await getDocs(query(collection(db, col), limit(400)));
+    if (snap.empty) break;
+    await batchedDelete(snap.docs.map((d) => d.ref));
+    if (snap.size < 400) break;
+  }
+}
+
+/** সব ব্যবসায়িক ডেটা মুছে ফেলে (সেটিংস, লোগো ও Super Admin রাখে)। PIN সঠিক হলেই চলে। */
+export async function factoryReset({ pin, includeMaster = false, onProgress } = {}) {
+  if (!me()) throw new Error(L("লগইন নেই", "Not signed in"));
+  if (!(await verifyResetPin(pin))) throw new Error(L("PIN ভুল হয়েছে", "Wrong PIN"));
+  await setDoc(CTRL(), { wipeArmed: true, wipeArmedAt: serverTimestamp(), wipeBy: me() }, { merge: true });
+  try {
+    const cols = [...WIPE_COLLECTIONS, ...(includeMaster ? WIPE_MASTER : [])];
+    for (const c of cols) { onProgress && onProgress(c); await deleteCollection(c); }
+    // SR ও কাস্টমার ইউজার ডক মুছি (Super Admin ডক রেখে দিই)
+    onProgress && onProgress("users");
+    const us = await getDocs(query(collection(db, "users"), where("role", "in", ["sr", "customer"]), limit(500)));
+    await batchedDelete(us.docs.map((d) => d.ref));
+  } finally {
+    await setDoc(CTRL(), { wipeArmed: false, wipeFinishedAt: serverTimestamp() }, { merge: true });
+  }
+  audit("system.factory_reset", "all", { includeMaster }); // audit_logs মুছে গেছে — এটি নতুন শুরুর চিহ্ন
 }
 
 export function appBaseUrl() {

@@ -52,6 +52,12 @@ service cloud.firestore {
     function isCustomer() { return hasProfile() && me().role == 'customer' && me().status == 'active'; }
     function myCustomerId() { return me().get('customerId', '__none__'); }
     function isActive() { return isAdmin() || isSR(); }
+    // ডেটা রিসেট: স্বাভাবিক অবস্থায় ইনভয়েস/লেজার ইত্যাদি মোছা বন্ধ। শুধু Super Admin
+    // system/control-এ wipeArmed=true করলে (PIN যাচাই করে অ্যাপ থেকে) সাময়িকভাবে মুছতে দেয়; শেষে আবার false হয়।
+    function wipeArmed() {
+      return exists(/databases/$(database)/documents/system/control)
+        && get(/databases/$(database)/documents/system/control).data.get('wipeArmed', false) == true;
+    }
     function incoming() { return request.resource.data; }
     function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
     function customer(cid) { return get(/databases/$(database)/documents/customers/$(cid)).data; }
@@ -62,6 +68,12 @@ service cloud.firestore {
     match /settings/{docId} {
       allow read: if true;
       allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------- সিস্টেম কন্ট্রোল (রিসেট PIN হ্যাশ + wipeArmed ফ্ল্যাগ — শুধু Super Admin) ----------
+    match /system/{docId} {
+      allow read, create, update: if isAdmin();
       allow delete: if false;
     }
 
@@ -97,7 +109,7 @@ service cloud.firestore {
         || (userId == uid() && resource.data.status == 'active'
             && onlyChanged(['photo', 'phone', 'presentAddress', 'lastLocation', 'onDuty', 'dutyEndedAt', 'cashInHand'])
             && (!('photo' in incoming()) || incoming().photo == null || incoming().photo.size() < 120000));
-      allow delete: if false;
+      allow delete: if isAdmin() && wipeArmed() && resource.data.role != 'super_admin';
 
       // ---------- লগইন করা ডিভাইস / সেশন (স্বচ্ছ — ইউজার নিজে দেখে, Super Admin-ও দেখে) ----------
       match /sessions/{sid} {
@@ -150,7 +162,7 @@ service cloud.firestore {
             && onlyChanged(['ownerName', 'whatsapp', 'whatsappUpdatedAt', 'address', 'notes', 'lat', 'lng']))
         || (isSR() && resource.data.assignedSrId == uid()
             && onlyChanged(['balance', 'totalPaid', 'lastPaymentAt']));
-      allow delete: if false;
+      allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- প্রোডাক্ট ও স্টক (শুধু Super Admin বদলাতে পারে; স্টক কখনো মাইনাস নয়) ----------
@@ -161,12 +173,12 @@ service cloud.firestore {
         && isNum(incoming().get('reserved', 0)) && incoming().get('reserved', 0) >= 0
         && incoming().get('reserved', 0) <= incoming().stock
         && isNum(incoming().retailPrice) && incoming().retailPrice >= 0;
-      allow delete: if false;
+      allow delete: if isAdmin() && wipeArmed();
     }
     match /product_costs/{id} { allow read, write: if isAdmin(); }
     match /stock_moves/{id} {
       allow read, create: if isAdmin();
-      allow update, delete: if false;
+      allow update: if false; allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- ইনভয়েস কাউন্টার (প্রতিবার ঠিক ১ করে বাড়ে — নম্বরে ফাঁক বা ডুপ্লিকেট নেই) ----------
@@ -174,7 +186,7 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow create: if isAdmin();
       allow update: if isAdmin() && incoming().seq == resource.data.get('seq', 0) + 1;
-      allow delete: if false;
+      allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- অর্ডার ----------
@@ -192,7 +204,7 @@ service cloud.firestore {
             || (isCustomer() && incoming().customerId == myCustomerId() && incoming().get('srId', null) == null && incoming().get('placedBy', '') == 'customer'));
       // অনুমোদন/বাতিল/ইনভয়েস শুধু Super Admin — SR/কাস্টমার নিজের অর্ডার অনুমোদন করতে পারে না
       allow update: if isAdmin();
-      allow delete: if false;
+      allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- ইনভয়েস (একবার তৈরি হলে বদলানো বা মোছা যায় না) ----------
@@ -207,7 +219,7 @@ service cloud.firestore {
       // শুধু WhatsApp-এ পাঠানোর রেকর্ড যোগ করা যায়
       allow update: if (isAdmin() || (isSR() && resource.data.srId == uid()))
         && onlyChanged(['shareCount', 'lastSharedTo', 'lastSharedAt', 'lastSharedBy']);
-      allow delete: if false;
+      allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- কাস্টমারের জন্য পাবলিক ইনভয়েস লিংক (গোপন টোকেন জানলেই শুধু একটি) ----------
@@ -215,7 +227,7 @@ service cloud.firestore {
       allow get: if true;
       allow list: if false;
       allow create: if isAdmin() && existsAfter(/databases/$(database)/documents/invoices/$(request.resource.data.invoiceId));
-      allow update, delete: if false;
+      allow update: if false; allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- কাস্টমার লেজার (শুধু যোগ, কখনো বদল/মোছা নয়) ----------
@@ -224,7 +236,7 @@ service cloud.firestore {
         || (isSR() && (resource.data.srId == uid() || myCustomer(resource.data.customerId)))
         || (isCustomer() && resource.data.customerId == myCustomerId());
       allow create: if (isAdmin() || (isSR() && incoming().srId == uid())) && isNum(incoming().debit) && isNum(incoming().credit);
-      allow update, delete: if false;
+      allow update: if false; allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- কালেকশন ----------
@@ -243,21 +255,43 @@ service cloud.firestore {
       // যাচাই/বাতিল শুধু Super Admin, এবং শুধু একবার (pending থেকে)
       allow update: if (isAdmin() && resource.data.status == 'pending')
         || (isSR() && resource.data.srId == uid() && resource.data.status == 'pending' && incoming().status == 'verified' && incoming().amount == resource.data.amount);
-      allow delete: if false;
+      allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- SR-এর ক্যাশ জমা ----------
     match /deposits/{id} {
       allow read: if isAdmin() || (isSR() && resource.data.srId == uid());
       allow create: if isAdmin();
-      allow update, delete: if false;
+      allow update: if false; allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- SR বেতন / পারিশ্রমিক (Super Admin লেখে, SR নিজেরটা দেখে) ----------
     match /salaries/{id} {
       allow read: if isAdmin() || (isSR() && resource.data.srId == uid());
       allow create: if isAdmin() && isNum(incoming().amount) && incoming().amount > 0;
-      allow update, delete: if false;
+      allow update: if false; allow delete: if isAdmin() && wipeArmed();
+    }
+
+    // ---------- পণ্য ফেরত (SR তোলে — pending; Super Admin রিসিভ/বাতিল করে) ----------
+    match /returns/{id} {
+      allow read: if isAdmin()
+        || (isSR() && resource.data.srId == uid())
+        || (isSR() && myCustomer(resource.data.customerId));
+      allow create: if isNum(incoming().amount) && incoming().amount > 0
+        && incoming().status == 'pending' && incoming().createdBy == uid()
+        && (isAdmin() || (isSR() && incoming().srId == uid() && myCustomer(incoming().customerId)));
+      // রিসিভ/বাতিল শুধু Super Admin, এবং শুধু pending থেকে
+      allow update: if isAdmin() && resource.data.status == 'pending';
+      allow delete: if isAdmin() && wipeArmed();
+    }
+
+    // ---------- নোটিশ বোর্ড (Super Admin দেয়; সব সক্রিয় ইউজার পড়ে; SR শুধু "সিন" মার্ক করে) ----------
+    match /notices/{id} {
+      allow read: if isActive();
+      allow create: if isAdmin() && incoming().title is string && incoming().title.size() > 0 && incoming().title.size() < 200;
+      allow update: if isAdmin()
+        || (isSR() && onlyChanged(['seenBy', 'seenNames']));
+      allow delete: if isAdmin();
     }
 
     // ---------- ভিজিট চেক-ইন ----------
@@ -265,7 +299,7 @@ service cloud.firestore {
       allow read: if isAdmin() || (isSR() && resource.data.srId == uid());
       allow create: if isSR() && incoming().srId == uid() && myCustomer(incoming().customerId)
         && isNum(incoming().lat) && isNum(incoming().lng);
-      allow update, delete: if false;
+      allow update: if false; allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- নোটিফিকেশন ----------
@@ -276,14 +310,14 @@ service cloud.firestore {
         && (incoming().to == 'admin' || isAdmin());
       allow update: if signedIn() && (resource.data.to == uid() || (resource.data.to == 'admin' && isAdmin()))
         && onlyChanged(['read']);
-      allow delete: if false;
+      allow delete: if isAdmin() && wipeArmed();
     }
 
     // ---------- অডিট লগ (অপরিবর্তনীয়) ----------
     match /audit_logs/{id} {
       allow read: if isAdmin();
       allow create: if (isActive() || isCustomer()) && incoming().by == uid();
-      allow update, delete: if false;
+      allow update: if false; allow delete: if isAdmin() && wipeArmed();
     }
 
     // বাকি সব বন্ধ

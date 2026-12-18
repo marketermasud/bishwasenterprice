@@ -43,8 +43,7 @@ export default async function render({ el }) {
     if (step === 3) body = `
       ${f("email", L("ইমেইল (লগইনের জন্য)", "Email (for login)"), "email", true, 'autocomplete="username"')}
       <div class="grid g2">${f("password", L("পাসওয়ার্ড", "Password"), "password", true, 'minlength="6" autocomplete="new-password"')}${f("password2", L("আবার পাসওয়ার্ড", "Confirm password"), "password", true, 'minlength="6" autocomplete="new-password"')}</div>
-      <div class="notice notice-blue mb">📍 ${L("কাজের সময় অ্যাপ খোলা থাকলে আপনার লোকেশন অফিসের সাথে শেয়ার হবে (স্ক্রিনে “কাজ চলছে” দেখাবে)। শুধু অফিস (Super Admin) তা দেখতে পায়, অন্য কেউ নয়। প্রয়োজনে প্রোফাইল থেকে “আজকের মতো বন্ধ” করতে পারবেন। গোপনে কোনো ট্র্যাকিং হয় না।", "While the app is open during work, your location is shared with the office (shown on screen as “On duty”). Only the office (Super Admin) can see it. You can pause it for the day from your profile. No hidden tracking.")}</div>
-      <label class="check mb"><input type="checkbox" id="agree"> ${L("আমি উপরের তথ্য সঠিক দিয়েছি এবং লোকেশন নীতিতে সম্মত", "I confirm the info is correct and agree to the location policy")}</label>`;
+      <label class="check mb"><input type="checkbox" id="agree"> ${L("আমি নিশ্চিত করছি যে উপরের সব তথ্য সঠিক এবং কাজের সময় লোকেশন অফিসের সাথে শেয়ার করতে সম্মত।", "I confirm the details above are correct and agree to share my work-time location with the office.")}</label>`;
 
     el.innerHTML = authShell(`
       <a href="#/login" class="small">← ${L("লগইনে ফিরুন", "Back to login")}</a>

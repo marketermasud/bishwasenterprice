@@ -1,8 +1,8 @@
 import { db, doc, onSnapshot, getDocs, collection, query, where, orderBy, limit, updateDoc, addDoc, serverTimestamp, writeBatch } from "../firebase.js";
 import { store, isAdmin } from "../store.js";
-import { L, esc, $, $$, toast, errMsg, openModal, money, fmtDate, num, statusBadge, normalizeBDMobile, PAY_METHODS } from "../utils.js";
+import { L, esc, $, $$, toast, errMsg, openModal, money, fmtDate, num, statusBadge, normalizeBDMobile, PAY_METHODS, confirmBox } from "../utils.js";
 import { pageHead, kv, empty, skeleton, withBusy, opt, typeLabel } from "../ui.js";
-import { adjustCustomer, getActiveSRs, getAreas, audit } from "../data.js";
+import { adjustCustomer, getActiveSRs, getAreas, audit, createReturn, receiveReturn, rejectReturn, getReturns } from "../data.js";
 import { openPaymentModal } from "../payment-modal.js";
 import { openWhatsApp } from "../wa-send.js";
 
@@ -29,6 +29,7 @@ export default function render({ el, params, setTitle, go }) {
         <a class="btn btn-primary" href="#/orders/new?c=${c.id}">🧾 ${L("নতুন অর্ডার", "New order")}</a>
         <button class="btn btn-accent" id="b-pay">💳 ${L("কালেকশন", "Collect")}</button>
         <button class="btn btn-wa" id="b-wa">WhatsApp ${L("বকেয়া মেসেজ", "balance")}</button>
+        <button class="btn btn-ghost" id="b-return">📦 ${L("পণ্য ফেরত", "Product return")}</button>
         ${!admin ? `<button class="btn btn-ghost" id="b-visit">📍 ${L("ভিজিট চেক-ইন", "Visit check-in")}</button>` : ""}
         <a class="btn btn-ghost" href="tel:${esc(c.mobile)}">📞</a>
         <button class="btn btn-ghost" id="b-edit">✎ ${L("সম্পাদনা", "Edit")}</button>
@@ -36,7 +37,7 @@ export default function render({ el, params, setTitle, go }) {
       </div>
       <div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,320px)" id="cv-grid">
         <div>
-          <div class="tabs">${[["ledger", L("লেজার / খাতা", "Ledger")], ["invoices", L("ইনভয়েস", "Invoices")], ["payments", L("কালেকশন", "Collections")], ["visits", L("ভিজিট", "Visits")]].map(([k, t]) => `<button class="tab ${tab === k ? "on" : ""}" data-t="${k}">${t}</button>`).join("")}</div>
+          <div class="tabs">${[["ledger", L("লেজার / খাতা", "Ledger")], ["invoices", L("ইনভয়েস", "Invoices")], ["payments", L("কালেকশন", "Collections")], ["returns", L("ফেরত", "Returns")], ["visits", L("ভিজিট", "Visits")]].map(([k, t]) => `<button class="tab ${tab === k ? "on" : ""}" data-t="${k}">${t}</button>`).join("")}</div>
           <div class="card" id="tabbody">${skeleton(4)}</div>
         </div>
         <div class="card">${kv([
@@ -57,6 +58,7 @@ export default function render({ el, params, setTitle, go }) {
         `Assalamu Alaikum, ${c.shopName}.\n${store.settings.nameEn} — your current due is ${money(c.balance || 0)}.\nKindly arrange payment. Thank you.`),
     });
     const bv = $("#b-visit", el); if (bv) bv.onclick = () => checkIn(bv);
+    $("#b-return", el).onclick = returnModal;
     $("#b-edit", el).onclick = editModal;
     if (admin) { $("#b-adj", el).onclick = adjModal; $("#b-transfer", el).onclick = transferModal; }
     loadTab();
@@ -85,6 +87,16 @@ export default function render({ el, params, setTitle, go }) {
       } else if (tab === "payments") {
         const s = await getDocs(query(collection(db, "payments"), where("customerId", "==", id), ...mine, orderBy("createdAt", "desc"), limit(100)));
         box.innerHTML = s.empty ? empty(L("কোনো কালেকশন নেই", "No collections")) : `<div class="list">${s.docs.map((d) => { const x = d.data(); return `<div class="li"><div class="li-main"><div class="li-t">${money(x.amount)} · ${esc(PAY_METHODS()[x.method] || x.method)}</div><div class="li-s">${fmtDate(x.createdAt, true)} · ${esc(x.receivedByName || "")}${x.ref ? " · " + esc(x.ref) : ""}</div></div>${statusBadge(x.status)}</div>`; }).join("")}</div>`;
+      } else if (tab === "returns") {
+        const rets = await getReturns(id);
+        box.innerHTML = rets.length ? `<div class="list">${rets.map((r) => `<div class="li">
+          <div class="li-main"><div class="li-t">${money(r.amount)} ${statusBadge(r.status)}</div>
+            <div class="li-s">${fmtDate(r.createdAt, true)} · ${esc(r.createdByName || r.srName || "")}${r.note ? " · " + esc(r.note) : ""}${r.status === "rejected" && r.rejectReason ? " · " + esc(r.rejectReason) : ""}</div></div>
+          ${admin && r.status === "pending" ? `<div class="row" style="gap:6px;flex:0 0 auto"><button class="btn btn-primary btn-sm" data-recv="${esc(r.id)}">✓ ${L("রিসিভ", "Receive")}</button><button class="btn btn-ghost btn-sm" data-rej="${esc(r.id)}">${L("বাতিল", "Reject")}</button></div>` : ""}</div>`).join("")}</div>
+          <div class="notice notice-blue small mt">ℹ ${L("SR পণ্য ফেরত তুললে তা এখানে “রিসিভের অপেক্ষায়” থাকে। Super Admin রিসিভ করলে তবেই কাস্টমারের বকেয়া কমে (ক্রেডিট নোট হিসেবে লেজারে ওঠে)।", "When an SR files a return it stays “awaiting receipt” here. The customer's balance drops only after the Super Admin receives it (posted to the ledger as a credit note).")}</div>`
+          : empty(L("কোনো পণ্য ফেরত নেই", "No returns"), "📦");
+        $$("[data-recv]", box).forEach((b) => (b.onclick = () => withBusy(b, async () => { try { await receiveReturn(b.dataset.recv); toast(L("ফেরত রিসিভ হয়েছে — বকেয়া কমেছে", "Return received — balance reduced")); loadTab(); } catch (er) { toast(errMsg(er), "err"); } })));
+        $$("[data-rej]", box).forEach((b) => (b.onclick = async () => { const reason = await confirmBox(L("এই ফেরত বাতিল করবেন?", "Reject this return?"), { danger: true, input: L("কারণ", "Reason") }); if (reason === false) return; try { await rejectReturn(b.dataset.rej, reason); toast(L("ফেরত বাতিল হয়েছে", "Return rejected")); loadTab(); } catch (er) { toast(errMsg(er), "err"); } }));
       } else if (tab === "visits") {
         const s = await getDocs(query(collection(db, "visits"), where("customerId", "==", id), ...mine, orderBy("at", "desc"), limit(50)));
         box.innerHTML = s.empty ? empty(L("কোনো ভিজিট রেকর্ড নেই", "No visits recorded"), "📍") : `<div class="list">${s.docs.map((d) => { const x = d.data(); return `<div class="li"><div class="li-main"><div class="li-t">${esc(x.srName || "")}</div><div class="li-s">${fmtDate(x.at, true)} · ±${num(x.acc || 0)}m${x.distance != null ? ` · ${L("দোকান থেকে", "from shop")} ${num(x.distance)}m` : ""}${x.note ? " · " + esc(x.note) : ""}</div></div><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://maps.google.com/?q=${x.lat},${x.lng}">${L("ম্যাপ", "Map")}</a></div>`; }).join("")}</div>`;
@@ -152,6 +164,28 @@ export default function render({ el, params, setTitle, go }) {
       const amt = Number($("#a-amt", m.el).value), note = $("#a-note", m.el).value.trim();
       if (!(amt > 0) || !note) return toast(L("টাকা ও কারণ দিন", "Amount and reason required"), "err");
       try { await adjustCustomer(id, amt, kind, note); toast(L("লেজারে উঠেছে", "Posted")); m.close(); loadTab(); } catch (er) { toast(errMsg(er), "err"); }
+    });
+  }
+
+  function returnModal() {
+    const m = openModal({
+      title: `📦 ${L("পণ্য ফেরত", "Product return")} — ${esc(c.shopName)}`, size: "sm",
+      body: `<p class="small muted">${admin
+        ? L("ফেরতের পরিমাণ ও কারণ দিন। রিসিভ করলে কাস্টমারের বকেয়া কমবে।", "Enter the return amount and reason. On receipt the customer's balance drops.")
+        : L("ফেরতের পরিমাণ ও কারণ দিন। এটি অফিসে “রিসিভের অপেক্ষায়” যাবে — Super Admin রিসিভ করলে তবেই বকেয়া কমবে।", "Enter the return amount and reason. It goes to the office as “awaiting receipt” — the balance drops only after the Super Admin receives it.")}</p>
+        <div class="field"><label class="req">${L("ফেরতের মূল্য (৳)", "Return value (৳)")}</label><input class="input" id="r-amt" type="number" min="1" step="0.01" inputmode="decimal"></div>
+        <div class="field"><label class="req">${L("কারণ / কোন পণ্য", "Reason / which products")}</label><input class="input" id="r-note" placeholder="${L("যেমন: ৫টি পাইপ ত্রুটিপূর্ণ — ইনভয়েস BE-2026-00012", "e.g. 5 pipes defective — invoice BE-2026-00012")}"></div>`,
+      footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="r-ok">${admin ? L("ফেরত রিসিভ করুন", "Receive return") : L("ফেরত পাঠান", "Submit return")}</button>`,
+    });
+    $("#r-ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
+      const amount = Number($("#r-amt", m.el).value), note = $("#r-note", m.el).value.trim();
+      if (!(amount > 0) || !note) return toast(L("পরিমাণ ও কারণ দিন", "Amount and reason required"), "err");
+      try {
+        const rid = await createReturn({ customerId: id, customerName: c.shopName, srId: admin ? (c.assignedSrId || null) : store.user.uid, srName: c.assignedSrName || store.profile.name, amount, note });
+        if (admin) { await receiveReturn(rid); toast(L("ফেরত রিসিভ হয়েছে — বকেয়া কমেছে", "Return received — balance reduced")); }
+        else toast(L("ফেরত অফিসে পাঠানো হয়েছে — রিসিভের অপেক্ষায়", "Return sent to office — awaiting receipt"));
+        m.close(); tab = "returns"; $$("[data-t]", el).forEach((x) => x.classList.toggle("on", x.dataset.t === "returns")); loadTab();
+      } catch (er) { toast(errMsg(er), "err"); }
     });
   }
 
