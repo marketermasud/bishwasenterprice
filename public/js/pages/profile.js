@@ -1,4 +1,4 @@
-import { auth, db, doc, updateDoc, signOut, sendPasswordResetEmail, collection, query, where, orderBy, limit, getDocs } from "../firebase.js";
+import { auth, db, doc, updateDoc, signOut, sendPasswordResetEmail, collection, query, where, orderBy, limit, getDocs, EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "../firebase.js";
 import { store, isAdmin, subscribe } from "../store.js";
 import { L, esc, $, $$, toast, errMsg, compressImage, money, fmtDate, num, setLang, getLang, openModal, normalizeBDMobile } from "../utils.js";
 import { pageHead, kv, avatar, withBusy, stat } from "../ui.js";
@@ -45,7 +45,7 @@ export default function render({ el, setTitle, go }) {
             <p class="tiny muted" style="margin:-2px 0 2px">${L("কাজের সময় অ্যাপ খুললে লোকেশন নিজে থেকে চালু হয় (উপরে “কাজ চলছে” দেখাবে)। শুধু অফিস দেখতে পায়।", "Location turns on automatically while the app is open during work (shown as “On duty”). Only the office can see it.")}</p>` : ""}
             <button class="btn btn-ghost" id="lang">🌐 ${getLang() === "bn" ? "Switch to English" : "বাংলায় দেখুন"}</button>
             <button class="btn btn-ghost ${canInstall() ? "" : "hide"}" id="install">📲 ${L("ফোনে অ্যাপ হিসেবে ইনস্টল করুন", "Install as app")}</button>
-            <button class="btn btn-ghost" id="pw">🔑 ${L("পাসওয়ার্ড রিসেট ইমেইল", "Password reset email")}</button>
+            <button class="btn btn-ghost" id="pw">🔑 ${L("পাসওয়ার্ড পরিবর্তন", "Change password")}</button>
             <button class="btn btn-danger" id="out">⎋ ${L("লগআউট", "Log out")}</button>
           </div>
           <p class="small muted mt">${L("iPhone-এ ইনস্টল: Safari → Share → Add to Home Screen", "iPhone: Safari → Share → Add to Home Screen")}</p>
@@ -75,7 +75,7 @@ export default function render({ el, setTitle, go }) {
         body: `<div class="grid g2">${fields.map(([k, t, type, req]) => `<div class="field" ${type === "textarea" ? 'style="grid-column:1/-1"' : ""}><label class="${req ? "req" : ""}">${t}</label>${type === "textarea"
           ? `<textarea class="input" data-k="${k}" rows="2">${esc(p[k] || "")}</textarea>`
           : `<input class="input" data-k="${k}" type="${type}" value="${esc(p[k] || "")}">`}</div>`).join("")}</div>
-          <p class="hint">${L("লগইন ইমেইল বা পাসওয়ার্ড বদলাতে Firebase Console → Authentication ব্যবহার করুন, অথবা \"পাসওয়ার্ড রিসেট ইমেইল\" চাপুন।", "Change login email/password in Firebase Console → Authentication, or use 'Password reset email'.")}</p>`,
+          <p class="hint">${L("পাসওয়ার্ড বদলাতে প্রোফাইল পেজে \"🔑 পাসওয়ার্ড পরিবর্তন\" বোতামটি ব্যবহার করুন। লগইন ইমেইল বদলাতে অফিসে/Firebase Console-এ যোগাযোগ করুন।", "To change your password, use the '🔑 Change password' button on your profile. To change your login email, use the office / Firebase Console.")}</p>`,
         footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="e-ok">${L("সংরক্ষণ", "Save")}</button>`,
       });
       $("#e-ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
@@ -93,7 +93,7 @@ export default function render({ el, setTitle, go }) {
     const d = $("#duty", el); if (d) d.onclick = async () => { if (onDuty()) await stopDuty(true); else startDuty(); setTimeout(paint, 400); };
     $("#lang", el).onclick = () => { setLang(getLang() === "bn" ? "en" : "bn"); location.reload(); };
     $("#install", el).onclick = promptInstall;
-    $("#pw", el).onclick = async () => { try { await sendPasswordResetEmail(auth, store.profile.email); toast(L("ইমেইলে লিংক পাঠানো হয়েছে", "Reset link sent")); } catch (er) { toast(errMsg(er), "err"); } };
+    $("#pw", el).onclick = () => changePasswordModal();
     $("#out", el).onclick = async () => { if (onDuty()) await stopDuty(); await signOut(auth); go("/login"); };
     getSessions(store.user.uid).then((ds) => {
       const box = $("#mydev", el); if (!box) return;
@@ -131,4 +131,52 @@ export default function render({ el, setTitle, go }) {
   };
   paint();
   return subscribe((w) => { if (w === "profile" || w === "installable") paint(); });
+}
+
+// পাসওয়ার্ড পরিবর্তন — সব ইউজার (সুপার অ্যাডমিন সহ) নিজে নিজে বদলাতে পারে।
+// বর্তমান পাসওয়ার্ড দিয়ে পুনঃপ্রমাণ (reauth) → নতুন পাসওয়ার্ড সেট। ভুলে গেলে রিসেট ইমেইল।
+function changePasswordModal() {
+  const email = store.profile?.email || auth.currentUser?.email || "";
+  const m = openModal({
+    title: L("পাসওয়ার্ড পরিবর্তন", "Change password"), size: "sm",
+    body: `
+      <p class="small muted mb">${L("নিরাপত্তার জন্য প্রথমে বর্তমান পাসওয়ার্ড দিন, তারপর নতুন পাসওয়ার্ড বসান।", "For security, enter your current password, then set a new one.")}</p>
+      <div class="field"><label class="req">${L("বর্তমান পাসওয়ার্ড", "Current password")}</label><input class="input" id="cp-cur" type="password" autocomplete="current-password"></div>
+      <div class="field"><label class="req">${L("নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)", "New password (min 6 characters)")}</label><input class="input" id="cp-new" type="password" autocomplete="new-password"></div>
+      <div class="field"><label class="req">${L("নতুন পাসওয়ার্ড আবার দিন", "Confirm new password")}</label><input class="input" id="cp-new2" type="password" autocomplete="new-password"></div>
+      <label class="check"><input type="checkbox" id="cp-show"> ${L("পাসওয়ার্ড দেখুন", "Show passwords")}</label>
+      <p class="hint mt">${L("পাসওয়ার্ড ভুলে গেছেন?", "Forgot your password?")} <a href="#" id="cp-reset">${L("রিসেট ইমেইল পাঠান", "Send reset email")}</a></p>`,
+    footer: `<button class="btn btn-ghost" data-close>${L("বাতিল", "Cancel")}</button><button class="btn btn-primary" id="cp-ok">${L("পাসওয়ার্ড বদলান", "Change password")}</button>`,
+  });
+  $("#cp-show", m.el).onchange = (e) => { const t = e.target.checked ? "text" : "password"; ["cp-cur", "cp-new", "cp-new2"].forEach((id) => { const i = $("#" + id, m.el); if (i) i.type = t; }); };
+  $("#cp-reset", m.el).onclick = async (e) => {
+    e.preventDefault();
+    if (!email) return toast(L("ইমেইল পাওয়া যায়নি", "No email on file"), "err");
+    try { await sendPasswordResetEmail(auth, email); toast(L("ইমেইলে রিসেট লিংক পাঠানো হয়েছে", "Reset link sent to your email")); m.close(); }
+    catch (er) { toast(errMsg(er), "err"); }
+  };
+  $("#cp-ok", m.el).onclick = (e) => withBusy(e.currentTarget, async () => {
+    const cur = $("#cp-cur", m.el).value, nw = $("#cp-new", m.el).value, nw2 = $("#cp-new2", m.el).value;
+    if (!cur) return toast(L("বর্তমান পাসওয়ার্ড দিন", "Enter current password"), "err");
+    if (nw.length < 6) return toast(L("নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে", "New password must be at least 6 characters"), "err");
+    if (nw !== nw2) return toast(L("দুইটি নতুন পাসওয়ার্ড মিলছে না", "New passwords do not match"), "err");
+    if (nw === cur) return toast(L("নতুন পাসওয়ার্ড বর্তমানটির থেকে ভিন্ন হতে হবে", "New password must differ from the current one"), "err");
+    const user = auth.currentUser;
+    if (!user || !user.email) return toast(L("আবার লগইন করে চেষ্টা করুন", "Please sign in again and retry"), "err");
+    try {
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, cur));
+      await updatePassword(user, nw);
+      toast(L("পাসওয়ার্ড পরিবর্তন হয়েছে ✓", "Password changed ✓"));
+      m.close();
+    } catch (er) {
+      const code = er?.code || "";
+      if (code === "auth/wrong-password" || code === "auth/invalid-credential")
+        return toast(L("বর্তমান পাসওয়ার্ড সঠিক নয়", "Current password is incorrect"), "err");
+      if (code === "auth/weak-password")
+        return toast(L("পাসওয়ার্ড খুব দুর্বল — আরও শক্ত দিন", "Password too weak — choose a stronger one"), "err");
+      if (code === "auth/too-many-requests")
+        return toast(L("অনেকবার চেষ্টা হয়েছে — কিছুক্ষণ পর আবার চেষ্টা করুন", "Too many attempts — try again later"), "err");
+      toast(errMsg(er), "err");
+    }
+  });
 }
