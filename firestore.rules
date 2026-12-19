@@ -327,6 +327,7 @@ service cloud.firestore {
     // ---------- নোটিফিকেশন ----------
     match /notifications/{id} {
       allow read: if signedIn() && (resource.data.to == uid() || (resource.data.to == 'admin' && isAdmin()));
+      allow list: if isAdmin();   // Super Admin পুরো তালিকা পড়তে পারে (রিসেট/ওয়াইপের জন্য); ইউজার নিজেরটা উপরের read দিয়েই পায়
       allow create: if signedIn() && incoming().from == uid() && incoming().read == false
         && incoming().title is string && incoming().title.size() < 200
         && (incoming().to == 'admin' || isAdmin());
