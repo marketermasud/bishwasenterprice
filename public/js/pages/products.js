@@ -1,6 +1,6 @@
 import { db, collection, onSnapshot, doc, setDoc, updateDoc, getDoc, getDocs, query, where, orderBy, limit, serverTimestamp, writeBatch } from "../firebase.js";
 import { isAdmin } from "../store.js";
-import { L, esc, $, $$, toast, errMsg, openModal, money, qtyFmt, num, compressImage, debounce, fmtDate, randomId } from "../utils.js";
+import { L, esc, $, $$, toast, errMsg, openModal, money, qtyFmt, num, compressImage, debounce, fmtDate, randomId, confirmBox } from "../utils.js";
 import { pageHead, empty, skeleton, withBusy, opt } from "../ui.js";
 import { adjustStock, audit, available } from "../data.js";
 
@@ -40,11 +40,12 @@ export default function render({ el, setTitle }) {
         <td data-l="${L("স্টক", "Stock")}" class="r">${qtyFmt(p.stock || 0)}</td>
         ${admin ? `<td data-l="${L("রিজার্ভ", "Reserved")}" class="r">${qtyFmt(p.reserved || 0)}</td>` : ""}
         <td data-l="${L("বিক্রয়যোগ্য", "Available")}" class="r"><b style="color:${lowp ? "var(--red)" : av ? "var(--green)" : "var(--muted)"}">${qtyFmt(av)}</b> <span class="tiny muted">${unitName(p.unit)}</span></td>
-        ${admin ? `<td class="full right"><div class="row" style="justify-content:flex-end"><button class="btn btn-ghost btn-sm" data-stock="${p.id}">± ${L("স্টক", "Stock")}</button><button class="btn btn-ghost btn-sm" data-edit="${p.id}">✎</button><button class="btn btn-ghost btn-sm" data-hist="${p.id}">⟲</button></div></td>` : ""}
+        ${admin ? `<td class="full right"><div class="row" style="justify-content:flex-end"><button class="btn btn-ghost btn-sm" data-stock="${p.id}">± ${L("স্টক", "Stock")}</button><button class="btn btn-ghost btn-sm" data-edit="${p.id}">✎</button><button class="btn btn-ghost btn-sm" data-hist="${p.id}">⟲</button><button class="btn btn-ghost btn-sm" data-del="${p.id}" title="${L("মুছুন", "Delete")}" style="color:var(--red)">🗑</button></div></td>` : ""}
       </tr>`; }).join("")}</tbody></table></div></div>`;
     $$("[data-edit]", el).forEach((b) => (b.onclick = () => editModal(all.find((p) => p.id === b.dataset.edit))));
     $$("[data-stock]", el).forEach((b) => (b.onclick = () => stockModal(all.find((p) => p.id === b.dataset.stock))));
     $$("[data-hist]", el).forEach((b) => (b.onclick = () => histModal(all.find((p) => p.id === b.dataset.hist))));
+    $$("[data-del]", el).forEach((b) => (b.onclick = () => deleteProduct(all.find((p) => p.id === b.dataset.del))));
   };
   $("#q", el).oninput = debounce((e) => { q = e.target.value.trim(); paint(); }, 200);
   $("#cat", el).onchange = (e) => { cat = e.target.value; paint(); };
@@ -165,6 +166,29 @@ export default function render({ el, setTitle }) {
       m.body.innerHTML = s.empty ? empty(L("কোনো পরিবর্তন নেই", "No changes")) : `<div class="list">${s.docs.map((d) => { const x = d.data(); return `<div class="li"><div class="li-main"><div class="li-t">${esc(x.reason || "")}</div><div class="li-s">${fmtDate(x.at, true)} · ${esc(x.byName || "")}</div></div><div class="right"><b style="color:${x.delta > 0 ? "var(--green)" : "var(--red)"}">${x.delta > 0 ? "+" : ""}${qtyFmt(x.delta)}</b><div class="tiny muted">→ ${qtyFmt(x.stockAfter)}</div></div></div>`; }).join("")}</div>
         <p class="small muted mt">${L("অর্ডারের ইনভয়েস হলে স্টক নিজে থেকে কমে — সেটা ইনভয়েস তালিকায় দেখা যায়।", "Invoice deductions are shown in invoices.")}</p>`;
     } catch (e) { m.body.innerHTML = `<div class="notice notice-red">${esc(errMsg(e))}</div>`; }
+  }
+
+  // প্রোডাক্ট মুছে ফেলা (শুধু Super Admin) — ভুলভাবে যোগ করা প্রোডাক্টের জন্য।
+  // চলমান অর্ডারে রিজার্ভ থাকলে মোছা যাবে না। পুরোনো ইনভয়েসে প্রোডাক্টের নাম/দাম আলাদা করে রাখা থাকে, তাই সেগুলো নষ্ট হয় না।
+  async function deleteProduct(p) {
+    if (!p) return;
+    if ((Number(p.reserved) || 0) > 0)
+      return toast(L("এই প্রোডাক্ট চলমান অর্ডারে রিজার্ভ আছে — আগে ওই অর্ডার/ইনভয়েস সম্পন্ন বা বাতিল করুন", "This product is reserved by a pending order — complete or cancel that order first"), "err");
+    const label = `${esc(p.name)}${p.size ? " " + esc(p.size) : ""}`;
+    const warn = (Number(p.stock) || 0) > 0
+      ? `<br><span class="small" style="color:var(--red)">⚠ ${L(`স্টকে এখনো ${qtyFmt(p.stock)} ${unitName(p.unit)} আছে।`, `Still ${qtyFmt(p.stock)} ${unitName(p.unit)} in stock.`)}</span>` : "";
+    const ok = await confirmBox(
+      L(`“${label}” প্রোডাক্টটি মুছে ফেলবেন? এটি আর ফিরবে না।`, `Delete “${label}”? This cannot be undone.`) + warn,
+      { danger: true, okText: L("মুছে ফেলুন", "Delete") });
+    if (!ok) return;
+    try {
+      const b = writeBatch(db);
+      b.delete(doc(db, "products", p.id));
+      b.delete(doc(db, "product_costs", p.id));
+      await b.commit();
+      await audit("product.delete", p.id, { name: p.name, size: p.size || "" });
+      toast(L("প্রোডাক্ট মুছে ফেলা হয়েছে", "Product deleted"));
+    } catch (e) { toast(errMsg(e), "err"); }
   }
   return unsub;
 }

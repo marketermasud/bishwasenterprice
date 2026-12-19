@@ -184,7 +184,7 @@ service cloud.firestore {
         && isNum(incoming().get('reserved', 0)) && incoming().get('reserved', 0) >= 0
         && incoming().get('reserved', 0) <= incoming().stock
         && isNum(incoming().retailPrice) && incoming().retailPrice >= 0;
-      allow delete: if isAdmin() && wipeArmed();
+      allow delete: if isAdmin();   // Super Admin যেকোনো সময় ভুল প্রোডাক্ট মুছতে পারে (রিসেটেও চলে)
     }
     match /product_costs/{id} { allow read, write: if isAdmin(); }
     match /stock_moves/{id} {
