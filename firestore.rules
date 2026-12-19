@@ -241,7 +241,7 @@ service cloud.firestore {
     match /public_invoices/{token} {
       allow create, update: if restoreArmed();
       allow get: if true;
-      allow list: if false;
+      allow list: if isAdmin();   // বেনামে এনুমারেশন বন্ধ; শুধু Super Admin তালিকা পড়তে পারে (ব্যাকআপের জন্য)
       allow create: if isAdmin() && existsAfter(/databases/$(database)/documents/invoices/$(request.resource.data.invoiceId));
       allow update: if false; allow delete: if isAdmin() && wipeArmed();
     }
